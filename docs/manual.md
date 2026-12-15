@@ -117,7 +117,6 @@ MVCC is a supported journal mode. It has the following limitations:
 * Indexes on `WITHOUT ROWID` tables are not supported.
 * Incremental blob I/O (`blob_open`, `sqlite3_blob_open`) is not supported.
 * If a database is written to using MVCC and then opened again without MVCC, the changes are not visible unless first checkpointed
-* With `PRAGMA foreign_keys = ON`, foreign key checks read only the snapshot of their transaction and do not conflict with other writes. So when `BEGIN CONCURRENT` is used, a transaction that deletes a parent row and another transaction that adds a child row of it can both commit. The child row then has no parent. `PRAGMA foreign_key_check` finds such rows. To prevent this, write the parent row in each transaction that writes a child row, for example with `UPDATE parent SET id = id WHERE id = ?`. See [BEGIN CONCURRENT](sql-reference/statements/transactions.mdx#begin-concurrent).
 
 ## The SQL shell
 
@@ -213,7 +212,13 @@ When a concurrent transaction commits, the database performs these steps:
    - The row is currently being modified by another active transaction, or
    - The row was modified by a transaction that committed after this transaction's begin timestamp
 
-3. **Commit or abort**: If no conflicts are detected, the transaction commits successfully. All row versions in the write set have their begin timestamps updated to the transaction's commit timestamp, making them visible to future transactions. If a conflict is detected, the transaction fails with a `SQLITE_BUSY` error and must be rolled back and retried by the application.
+3. **Row lock check**: A foreign key check locks the parent row that it finds, and keeps the lock until every transaction that began before its commit has ended. A row lock conflict occurs when:
+   - A row that the transaction locked was deleted, or its key changed, by a transaction that committed after this transaction's begin timestamp, or that is committing with a lower commit timestamp, or
+   - A row that the transaction deleted, or whose key it changed, is locked by such a transaction.
+
+   The check also runs when the transaction takes the lock, so a child row write fails at once when the parent row was already deleted.
+
+4. **Commit or abort**: If no conflicts are detected, the transaction commits successfully. All row versions in the write set have their begin timestamps updated to the transaction's commit timestamp, making them visible to future transactions. If a conflict is detected, the transaction fails with a `SQLITE_BUSY` error and must be rolled back and retried by the application.
 
 #### Interaction with exclusive transactions
 
