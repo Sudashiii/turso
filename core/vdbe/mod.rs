@@ -4300,6 +4300,7 @@ impl Program {
                 Some(LimboError::SchemaUpdated) => {}
                 Some(
                     LimboError::WriteWriteConflict
+                    | LimboError::RowLockConflict
                     | LimboError::SchemaConflict
                     | LimboError::CommitDependencyAborted,
                 ) => {

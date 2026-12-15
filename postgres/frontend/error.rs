@@ -481,6 +481,7 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
             SQLSTATE_INVALID_TRANSACTION_STATE
         }
         LimboError::WriteWriteConflict
+        | LimboError::RowLockConflict
         | LimboError::BusySnapshot
         | LimboError::CommitDependencyAborted
         | LimboError::SchemaConflict
