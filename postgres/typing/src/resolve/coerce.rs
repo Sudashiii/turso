@@ -170,7 +170,7 @@ fn check_generic_type_consistency(
     declared_arg_types: &[i64],
 ) -> Result<bool, Reason> {
     let mut elem_typeid = INVALID_OID;
-    let mut array_typelem = INVALID_OID;
+    let mut array_typeid = INVALID_OID;
     let mut range_typeid = INVALID_OID;
     let mut multirange_typeid = INVALID_OID;
     let mut have_anynonarray = false;
@@ -187,14 +187,10 @@ fn check_generic_type_consistency(
         match declared {
             ANYARRAYOID => {
                 let actual = get_base_type(catalog, actual)?;
-                let elem = get_element_type(catalog, actual);
-                if elem == INVALID_OID {
+                if array_typeid != INVALID_OID && array_typeid != actual {
                     return Ok(false);
                 }
-                if array_typelem != INVALID_OID && array_typelem != elem {
-                    return Ok(false);
-                }
-                array_typelem = elem;
+                array_typeid = actual;
             }
             ANYRANGEOID | ANYMULTIRANGEOID => {
                 let actual = get_base_type(catalog, actual)?;
@@ -218,11 +214,15 @@ fn check_generic_type_consistency(
         }
     }
     if (range_typeid != INVALID_OID || multirange_typeid != INVALID_OID)
-        && (elem_typeid != INVALID_OID || array_typelem != INVALID_OID)
+        && (elem_typeid != INVALID_OID || array_typeid != INVALID_OID)
     {
         return Err(Reason::Polymorphic);
     }
-    if array_typelem != INVALID_OID {
+    if array_typeid != INVALID_OID {
+        let array_typelem = get_element_type(catalog, array_typeid);
+        if array_typelem == INVALID_OID {
+            return Ok(false);
+        }
         if elem_typeid != INVALID_OID && elem_typeid != array_typelem {
             return Ok(false);
         }

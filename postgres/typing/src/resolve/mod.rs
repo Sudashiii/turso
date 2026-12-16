@@ -139,6 +139,21 @@ mod tests {
     }
 
     #[test]
+    fn anyarray_requires_the_same_array_oid_even_when_the_elements_match() {
+        let vector = Builtins.pg_type_oid("int2vector").unwrap();
+        let array = Builtins.pg_type_oid("_int2").unwrap();
+        assert_eq!(
+            can_coerce_type(
+                &Builtins,
+                &[vector, array],
+                &[ANYARRAYOID, ANYARRAYOID],
+                Coercion::Implicit,
+            ),
+            Ok(false)
+        );
+    }
+
+    #[test]
     fn array_coercion_follows_the_direction_of_the_element_cast() {
         let integers = Builtins.pg_type_oid("_int4").unwrap();
         let bigints = Builtins.pg_type_oid("_int8").unwrap();
