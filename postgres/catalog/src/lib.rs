@@ -70,6 +70,24 @@ pub use text_out::push_array;
 /// The oid of the schema pg_catalog in `pg_namespace`.
 pub const PG_CATALOG_NAMESPACE: Oid = 11;
 
+impl PgType {
+    /// The built-in row with this key in pg_type_typname_nsp_index.
+    pub fn by_name(namespace: Oid, name: &str) -> Option<&'static Self> {
+        use std::collections::HashMap;
+        use std::sync::LazyLock;
+        type Names = HashMap<&'static str, &'static PgType>;
+        static INDEX: LazyLock<HashMap<Oid, Names>> = LazyLock::new(|| {
+            let mut index = HashMap::<Oid, Names>::new();
+            for row in &PG_TYPE {
+                let names = index.entry(row.typnamespace).or_default();
+                assert!(names.insert(row.typname, row).is_none());
+            }
+            index
+        });
+        INDEX.get(&namespace)?.get(name).copied()
+    }
+}
+
 /// Whether the object with the oid `oid` in the catalog with the oid
 /// `catalog` is pinned: PostgreSQL refuses to drop it, because the system
 /// needs it. This is `IsPinnedObject` of PostgreSQL.
@@ -305,6 +323,15 @@ mod tests {
             .map(|catalog| catalog.rows.len())
             .sum();
         assert_eq!((rows, unpinned), (20164, 6287));
+    }
+
+    #[test]
+    fn type_names_are_local_to_a_namespace() {
+        for ty in &PG_TYPE {
+            let found = PgType::by_name(ty.typnamespace, ty.typname).unwrap();
+            assert_eq!(found.oid, ty.oid);
+        }
+        assert!(PgType::by_name(PG_CATALOG_NAMESPACE, "sql_identifier").is_none());
     }
 
     #[test]
