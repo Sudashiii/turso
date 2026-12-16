@@ -14,6 +14,7 @@ use turso_pg_catalog::{CatalogTable, Oid, PgType};
 use crate::catalog::{pg_type_oid, role_oid};
 use crate::catalog_table::catalog;
 use crate::catalog_writer::{CatalogWriter, Duplicates, RowRegs};
+use crate::resolve::{Catalog, PgCatalog, TypeRow};
 use crate::schema_state::{change_schema_state, emit_catalog_apply, schema_state};
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +42,41 @@ pub(crate) fn declared<'a>(schema: &'a Schema, name: &str) -> Option<PgType<&'a 
         by_key(schema, &key)
     } else {
         by_oid(schema, pg_type_oid(key.name())?)
+    }
+}
+
+pub(crate) fn column_oid(schema: &Schema, column: &turso_core::schema::Column) -> Option<Oid> {
+    let element = declared(schema, &column.ty_str)?;
+    if column.is_array() {
+        (element.typarray != 0).then_some(element.typarray)
+    } else {
+        Some(element.oid)
+    }
+}
+
+/// Resolve OIDs in the schema that owns the columns. This lookup also
+/// works when no connection has a search path, as during schema load.
+pub(crate) struct SchemaTypes<'a>(pub(crate) &'a Schema);
+
+#[turso_macros::delegate(to = PgCatalog)]
+impl Catalog for SchemaTypes<'_> {
+    fn pg_type(&self, oid: i64) -> Option<TypeRow> {
+        TypeRow::from_pg_type(&by_oid(self.0, oid)?)
+    }
+
+    fn pg_type_oid(&self, name: &str) -> Option<i64> {
+        declared(self.0, name).map(|row| i64::from(row.oid))
+    }
+
+    fn format_type_name(&self, oid: i64) -> String {
+        if let Some(name) = crate::pg_type::type_format_name(oid, None) {
+            return name;
+        }
+        let row = by_oid(self.0, oid).expect("a declared column has a type");
+        if row.typelem != 0 {
+            return format!("{}[]", self.format_type_name(i64::from(row.typelem)));
+        }
+        turso_pg_parser::quote_identifier(row.typname)
     }
 }
 

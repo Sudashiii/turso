@@ -6,7 +6,7 @@
 //! UPDATE action reads it from the resolved key, so that they all find the
 //! same rows.
 
-use crate::dialect::{column_type_refs, ForeignKeyComparison, KeyColumnTypes};
+use crate::dialect::ForeignKeyComparison;
 use crate::function::Func;
 use crate::schema::{BTreeTable, Column, Schema};
 use crate::translate::collate::CollationSeq;
@@ -90,26 +90,10 @@ impl Schema {
         if !child.is_strict
             || !parent.is_strict
             || child_column.has_same_declared_type(parent_column)
-            || self.type_registry.is_empty()
         {
             return ForeignKeyComparison::StoredValues;
         }
 
-        let key_column_types = |column| {
-            column_type_refs(column, true, self).map(|(declared, without_domains)| KeyColumnTypes {
-                declared,
-                without_domains,
-            })
-        };
-
-        // A column that holds values of any type compares its stored values.
-        let (Some(child_types), Some(parent_types)) = (
-            key_column_types(child_column),
-            key_column_types(parent_column),
-        ) else {
-            return ForeignKeyComparison::StoredValues;
-        };
-
-        (self.foreign_key_comparison_lookup)(self, &child_types, &parent_types)
+        (self.foreign_key_comparison_lookup)(self, child_column, parent_column)
     }
 }

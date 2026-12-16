@@ -1358,18 +1358,9 @@ pub enum UnchangedChildKeyCheck {
 /// columns of STRICT tables whose declared types differ.
 pub type ForeignKeyComparisonLookup = fn(
     schema: &crate::schema::Schema,
-    child: &KeyColumnTypes,
-    parent: &KeyColumnTypes,
+    child: &crate::schema::Column,
+    parent: &crate::schema::Column,
 ) -> ForeignKeyComparison;
-
-/// The types of a key column of a foreign key (see [column_type_refs]).
-#[derive(Debug)]
-pub struct KeyColumnTypes {
-    /// The declared type, which can be a domain.
-    pub declared: TypeRef,
-    /// The type of the values: the declared type without its domains.
-    pub without_domains: TypeRef,
-}
 
 /// How a foreign key compares a value of a child key column with a value of
 /// the parent key column that it references (see

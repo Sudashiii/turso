@@ -907,6 +907,13 @@ test fk-rejects-int-referencing-int2vector {
 @sqlstate 42804
 expect error {foreign key constraint "c_k_fkey" cannot be implemented}
 
+test fk-rejects-smallint-array-referencing-int2vector {
+    CREATE TABLE p (k int2vector PRIMARY KEY);
+    CREATE TABLE c (k smallint[] REFERENCES p);
+}
+@sqlstate 42804
+expect error {foreign key constraint "c_k_fkey" cannot be implemented}
+
 # Structural DDL and valid-path enforcement invariants from PostgreSQL's
 # foreign_key and generated_stored regression tests.
 
