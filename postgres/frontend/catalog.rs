@@ -2734,16 +2734,22 @@ fn simple_attribute_row(
     position: usize,
     column: &turso_core::schema::Column,
 ) -> Vec<Value> {
+    let attribute = catalog_attribute(oid, &column.name);
+    let type_oid = attribute.map_or_else(
+        || attribute_type_oid(schema, column, true),
+        |a| i64::from(a.atttypid),
+    );
+    let modifier = attribute.map_or_else(|| attribute_typmod(column), |a| i64::from(a.atttypmod));
     vec![
         Value::from_i64(oid),
         Value::build_text(column.name.clone()),
-        Value::from_i64(attribute_type_oid(schema, column, true)),
+        Value::from_i64(type_oid),
         Value::from_i64(-1),
         Value::from_i64(-1),
         Value::from_i64(position as i64 + 1),
         Value::from_i64(i64::from(column.array_dimensions())),
         Value::from_i64(-1),
-        Value::from_i64(attribute_typmod(column)),
+        Value::from_i64(modifier),
         Value::from_i64(1),
         Value::build_text("p"),
         Value::build_text("i"),
@@ -2810,6 +2816,17 @@ fn attribute_type_oid(
     } else {
         element.typarray
     })
+}
+
+// FIXME(pg-catalog): Virtual catalogs can omit or reorder columns. Use
+// their own declarations once all catalogs use typed overlay tables.
+pub(crate) fn catalog_attribute(
+    relation: i64,
+    name: &str,
+) -> Option<&'static turso_pg_catalog::PgAttribute> {
+    turso_pg_catalog::PG_ATTRIBUTE
+        .iter()
+        .find(|a| i64::from(a.attrelid) == relation && a.attname == name && !a.attisdropped)
 }
 
 /// The oid of the type that `ty` names without its `[]`: the element type of

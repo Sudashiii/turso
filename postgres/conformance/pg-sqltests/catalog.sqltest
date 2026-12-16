@@ -3542,6 +3542,13 @@ expect {
     text|textin|textout|-|100
 }
 
+test pg-type-procedures-have-their-catalog-oids {
+    SELECT typinput::oid, typoutput::oid FROM pg_type WHERE typname = 'int4';
+}
+expect {
+    42|43
+}
+
 test pg-type-domain-and-array-inherit-collation {
     CREATE DOMAIN catalogue_label AS text;
     SELECT typname, typinput, typoutput, typlen, typcollation
@@ -3561,6 +3568,19 @@ test pg-type-regtype-follows-the-stored-array-name {
 }
 expect {
     _colour_1|t|t
+}
+
+test pg-attribute-uses-the-catalog-types-of-pg-type {
+    SELECT attname, atttypid FROM pg_attribute
+    WHERE attrelid = 'pg_type'::regclass
+      AND attname IN ('oid', 'typinput', 'typarray', 'typname')
+    ORDER BY 1;
+}
+expect {
+    oid|26
+    typarray|26
+    typinput|24
+    typname|19
 }
 
 test pg-type-table-and-array-follow-a-rename-and-drop {
