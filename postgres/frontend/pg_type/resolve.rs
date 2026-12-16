@@ -8,7 +8,7 @@ use crate::type_catalog;
 use std::sync::Arc;
 use turso_core::namespace::has_mangled_prefix;
 use turso_core::schema::type_key::TypeKey;
-use turso_core::schema::RelationKind;
+
 use turso_core::{Connection, MAIN_DB_ID};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_FEATURE_NOT_SUPPORTED, SQLSTATE_INSUFFICIENT_PRIVILEGE, SQLSTATE_INVALID_SCHEMA_NAME,
@@ -25,8 +25,8 @@ pub(crate) enum ResolvedType {
     OnlyInPostgres(&'static turso_pg_catalog::PgType),
     /// A type made by CREATE TYPE or CREATE DOMAIN.
     User(TypeKey),
-    /// The row type of a table, a view or a sequence.
-    RowOfRelation,
+    /// The row type of a table or a view.
+    RowOfRelation(TypeKey),
 }
 
 /// The type that `schema.name` means. A name without a schema is looked up in
@@ -61,17 +61,25 @@ fn resolve_in_schema(conn: &Connection, schema: &str, name: &str) -> Option<Reso
         return None;
     }
     let namespace = conn.qualifier(schema)?;
-    conn.with_schema(namespace.database_id(), |s| {
-        if namespace.database_id() == MAIN_DB_ID {
-            let key = TypeKey::new(namespace.target.id, name);
-            if type_catalog::by_key(s, &key).is_some_and(|ty| ty.typelem == 0) {
-                return Some(ResolvedType::User(key));
-            }
-        }
-        s.relation_kind(namespace.target.id, name)
-            .filter(|kind| *kind != RelationKind::Index)
-            .map(|_| ResolvedType::RowOfRelation)
-    })
+    if namespace.database_id() != MAIN_DB_ID {
+        return None;
+    }
+    let schema = conn.current_schema();
+    let key = TypeKey::new(namespace.target.id, name);
+    let row = type_catalog::by_key(&schema, &key)?;
+    if row.typelem != 0 {
+        return None;
+    }
+    Some(resolved_user_type(&row))
+}
+
+fn resolved_user_type(row: &turso_pg_catalog::PgType<&str>) -> ResolvedType {
+    let key = type_catalog::key(row);
+    if row.typtype == 'c' {
+        ResolvedType::RowOfRelation(key)
+    } else {
+        ResolvedType::User(key)
+    }
 }
 
 pub(crate) fn type_exists(conn: &Connection, schema: Option<&str>, name: &str) -> bool {
@@ -82,7 +90,7 @@ pub(crate) fn type_exists(conn: &Connection, schema: Option<&str>, name: &str) -
 pub(crate) fn type_has_array(conn: &Connection, schema: Option<&str>, name: &str) -> bool {
     match resolve_type(conn, schema, name) {
         Some(ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row)) => row.typarray != 0,
-        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation) => true,
+        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) => true,
         None => false,
     }
 }
@@ -154,7 +162,7 @@ fn cast_target_key(
     match resolved {
         Some(ResolvedType::User(type_def)) => Ok(Some(type_def.to_string())),
         Some(ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_)) => Ok(None),
-        Some(ResolvedType::RowOfRelation) => Err(unsupported_cast_target(&written_name)),
+        Some(ResolvedType::RowOfRelation(_)) => Err(unsupported_cast_target(&written_name)),
         None if dimensions == 0 && array_element_type(conn, schema, name).is_some() => {
             Err(unsupported_cast_target(&written_name))
         }
@@ -179,7 +187,7 @@ pub(crate) fn is_array_of_array(
     }
     match resolve_type(conn, schema, name) {
         Some(ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_)) => name.starts_with('_'),
-        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation) => false,
+        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) => false,
         None => array_element_type(conn, schema, name).is_some(),
     }
 }
@@ -215,16 +223,7 @@ pub(crate) fn array_element_type(
                 return None;
             }
             let element = type_catalog::by_oid(&schema, i64::from(array.typelem))?;
-            return Some(ResolvedType::User(type_catalog::key(&element)));
-        }
-        // FIXME(pg-catalog): Row types do not yet have pg_type rows.
-        if let Some(element) = name.strip_prefix('_') {
-            if matches!(
-                resolve_type(conn, Some(&ns), element),
-                Some(ResolvedType::RowOfRelation)
-            ) {
-                return Some(ResolvedType::RowOfRelation);
-            }
+            return Some(resolved_user_type(&element));
         }
     }
     None

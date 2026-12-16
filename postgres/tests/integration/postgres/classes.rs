@@ -217,13 +217,13 @@ fn a_new_database_has_the_classes_table_and_ddl_maintains_it() {
     assert_eq!(t_namespace, 2200, "public is namespace 2200");
     assert_eq!(t_kind, "r");
     assert_eq!(t_owner, 0, "owned by the bootstrap superuser");
-    assert_eq!(class_row(&conn, "t_pkey").unwrap().0, 16385);
-    assert_eq!(class_row(&conn, "t_name_key").unwrap().0, 16386);
+    assert_eq!(class_row(&conn, "t_pkey").unwrap().0, 16387);
+    assert_eq!(class_row(&conn, "t_name_key").unwrap().0, 16388);
 
     pg.execute("CREATE INDEX t_name ON t (name)").unwrap();
     assert_eq!(
         class_row(&conn, "t_name").unwrap(),
-        (16387, "t_name".to_string(), 2200, "i".to_string(), 0)
+        (16389, "t_name".to_string(), 2200, "i".to_string(), 0)
     );
 
     pg.execute("CREATE SEQUENCE s").unwrap();
@@ -310,14 +310,14 @@ fn oids_are_never_reused_even_across_a_reopen() {
     pg.execute("CREATE TABLE b (x INTEGER)").unwrap();
     let (a_oid, ..) = class_row(&conn, "a").unwrap();
     let (b_oid, ..) = class_row(&conn, "b").unwrap();
-    assert_eq!((a_oid, b_oid), (16384, 16385));
+    assert_eq!((a_oid, b_oid), (16384, 16387));
 
     // Drop the relation with the highest oid, so only the stored watermark
     // remembers it was used.
     pg.execute("DROP TABLE b").unwrap();
     pg.execute("CREATE TABLE c (x INTEGER)").unwrap();
     let (c_oid, ..) = class_row(&conn, "c").unwrap();
-    assert_eq!(c_oid, 16386, "the dropped table's oid is not reused");
+    assert_eq!(c_oid, 16390, "the dropped table's oid is not reused");
 
     drop(pg);
     drop(conn);
@@ -327,7 +327,7 @@ fn oids_are_never_reused_even_across_a_reopen() {
     pg.execute("DROP TABLE c").unwrap();
     pg.execute("CREATE TABLE d (x INTEGER)").unwrap();
     let (d_oid, ..) = class_row(&conn, "d").unwrap();
-    assert_eq!(d_oid, 16387, "oids survive a reopen");
+    assert_eq!(d_oid, 16393, "oids survive a reopen");
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn every_new_class_row_has_all_the_columns_of_pg_class(db: TempDatabase) {
     pg.execute("CREATE TABLE t (id serial, x int)").unwrap();
     pg.execute("CREATE INDEX t_x ON t (x)").unwrap();
 
-    let table = "0,0,2,0,0,0,-1,0,0,1,0,112,114,2,0,0,0,0,0,1,100,0,0,0,0,NULL,NULL";
+    let table = "16387,0,2,0,0,0,-1,0,0,1,0,112,114,2,0,0,0,0,0,1,100,0,0,0,0,NULL,NULL";
     let index = "0,0,403,0,0,1,0,0,0,0,0,112,105,1,0,0,0,0,0,1,100,0,0,0,0,NULL,NULL";
     let sequence = "0,0,0,0,0,1,1,0,0,0,0,112,83,3,0,0,0,0,0,1,110,0,0,0,0,NULL,NULL";
     assert_eq!(stored_pg_class_columns(&conn, "t"), table);
@@ -929,9 +929,9 @@ fn policies_take_oids_from_the_relation_oid_counter_and_keep_them_across_a_reope
     pg.execute("CREATE TABLE u (x INTEGER)").unwrap();
     assert_eq!(
         stored_policy_oids(&conn, "t"),
-        vec![("first".to_string(), 16385), ("second".to_string(), 16386)]
+        vec![("first".to_string(), 16387), ("second".to_string(), 16388)]
     );
-    assert_eq!(class_row(&conn, "u").unwrap().0, 16387);
+    assert_eq!(class_row(&conn, "u").unwrap().0, 16389);
 
     // The dropped policy had the highest oid, which is not used again.
     pg.execute("DROP POLICY second ON t").unwrap();
@@ -939,7 +939,7 @@ fn policies_take_oids_from_the_relation_oid_counter_and_keep_them_across_a_reope
         .unwrap();
     assert_eq!(
         stored_policy_oids(&conn, "t"),
-        vec![("first".to_string(), 16385), ("third".to_string(), 16388)]
+        vec![("first".to_string(), 16387), ("third".to_string(), 16392)]
     );
 
     drop(pg);
@@ -952,9 +952,9 @@ fn policies_take_oids_from_the_relation_oid_counter_and_keep_them_across_a_reope
     assert_eq!(
         stored_policy_oids(&conn, "t"),
         vec![
-            ("first".to_string(), 16385),
-            ("third".to_string(), 16388),
-            ("fourth".to_string(), 16389)
+            ("first".to_string(), 16387),
+            ("third".to_string(), 16392),
+            ("fourth".to_string(), 16393)
         ]
     );
 }
@@ -1727,7 +1727,7 @@ fn an_oid_that_a_rolled_back_statement_took_is_not_given_again() {
 }
 
 #[turso_macros::test(mvcc)]
-fn relations_and_policies_take_their_oids_from_one_counter(db: TempDatabase) {
+fn relations_types_and_policies_take_their_oids_from_one_counter(db: TempDatabase) {
     let conn = db.connect_postgres();
     conn.execute("CREATE TABLE t (id int PRIMARY KEY)").unwrap();
     conn.execute("CREATE POLICY p ON t USING (true)").unwrap();
@@ -1736,9 +1736,10 @@ fn relations_and_policies_take_their_oids_from_one_counter(db: TempDatabase) {
     let oids = oids_of(
         &conn,
         "SELECT oid FROM pg_class WHERE relname IN ('t', 't_pkey', 'u') \
+         UNION ALL SELECT oid FROM pg_type WHERE oid >= 16384 \
          UNION ALL SELECT oid FROM pg_policy ORDER BY 1",
     );
-    assert_eq!(oids, (16384..16384 + 4).collect::<Vec<i64>>());
+    assert_eq!(oids, (16384..16384 + 8).collect::<Vec<i64>>());
     assert_eq!(
         oids_of(
             &conn,

@@ -29,12 +29,6 @@ pub(crate) fn regtype_oid_of_text(conn: &Arc<Connection>, text: &str) -> Result<
                 .ok_or_else(|| type_catalog::missing(&key))?
                 .oid,
         ),
-        NamedTypeKind::RowOfRelation => {
-            return Err(not_supported(format!(
-                "a regtype of the row type of the relation \"{}\"",
-                named.written_name
-            )))
-        }
     };
     if named.array_dimensions == 0 {
         return Ok(element_oid);

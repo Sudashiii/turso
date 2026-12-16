@@ -3562,3 +3562,19 @@ test pg-type-regtype-follows-the-stored-array-name {
 expect {
     _colour_1|t|t
 }
+
+test pg-type-table-and-array-follow-a-rename-and-drop {
+    CREATE TABLE inventory (item text);
+    CREATE TABLE saved (id oid);
+    INSERT INTO saved SELECT oid FROM pg_type WHERE typname = 'inventory';
+    ALTER TABLE inventory RENAME TO stock;
+    SELECT c.relname, t.oid = saved.id, t.typtype, t.typrelid = c.oid, a.typname, a.typelem = t.oid
+    FROM saved, pg_class c JOIN pg_type t ON c.reltype = t.oid
+    JOIN pg_type a ON a.oid = t.typarray WHERE c.relname = 'stock';
+    DROP TABLE stock;
+    SELECT count(*) FROM pg_type WHERE typname IN ('inventory','_inventory','stock','_stock');
+}
+expect {
+    stock|t|c|t|_stock|t
+    0
+}

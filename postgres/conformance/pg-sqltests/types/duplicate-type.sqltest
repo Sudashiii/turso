@@ -17,3 +17,13 @@ test create-domain-of-a-name-that-a-type-has-fails-with-42710 {
 expect error {
     type "?mood"? already exists
 }
+
+test rename-table-to-existing-enum {
+    CREATE TYPE mood AS ENUM ('a');
+    CREATE TABLE items (id int);
+    ALTER TABLE items RENAME TO mood;
+}
+@sqlstate 42710
+expect error {
+    type "?mood"? already exists
+}

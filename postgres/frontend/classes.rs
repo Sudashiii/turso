@@ -674,7 +674,9 @@ fn public_class_row(
         Value::from_i64(class.oid),               // oid
         Value::build_text(class.relname.clone()), // relname
         Value::from_i64(crate::namespace::namespace_oid(class.relnamespace)),
-        Value::from_i64(0), // reltype
+        Value::from_i64(
+            crate::type_catalog::relation_type(schema, class).map_or(0, |ty| i64::from(ty.oid)),
+        ), // reltype
         Value::from_i64(0), // reloftype
         Value::from_i64(role_oid(class.relowner)),
         Value::from_i64(access_method), // relam
@@ -1961,6 +1963,9 @@ impl<'a> ClassRowWriter<'a> {
         else {
             return Ok(());
         };
+        if let Some(ty) = crate::type_catalog::relation_type(self.schema, class) {
+            crate::type_catalog::drop_pair(program, self.schema, ty)?;
+        }
         emit_delete_comments(program, self.schema, class.oid, Dropped::Relation)?;
         if class.relkind == RelationKind::Sequence {
             crate::sequence_rows::emit_delete_sequence_row(program, self.schema, class.oid)?;
@@ -2006,9 +2011,9 @@ impl<'a> ClassRowWriter<'a> {
         old_name: &str,
         new_name: &str,
     ) -> turso_core::Result<()> {
-        let has_row = class_catalog(self.schema)
-            .is_some_and(|catalog| catalog.get_by_name(namespace, old_name).is_some());
-        if has_row {
+        if let Some(class) =
+            class_catalog(self.schema).and_then(|catalog| catalog.get_by_name(namespace, old_name))
+        {
             if class_catalog(self.schema)
                 .is_some_and(|catalog| catalog.name_is_taken(namespace, new_name))
             {
@@ -2018,6 +2023,12 @@ impl<'a> ClassRowWriter<'a> {
                     None,
                 ));
             }
+            crate::type_catalog::alter_relation(
+                program,
+                self.schema,
+                class,
+                crate::type_catalog::Alter::Rename(new_name),
+            )?;
             emit_class_row_rename(program, &self.cursors, namespace, old_name, new_name);
         }
         Ok(())
@@ -2207,6 +2218,12 @@ pub(crate) fn translate_access_statement(
                 });
                 let mut column_acls = other.attacls.clone();
                 column_acls.change_owner(old_owner, new_owner);
+                crate::type_catalog::alter_relation(
+                    program,
+                    schema,
+                    other,
+                    crate::type_catalog::Alter::Owner(new_owner),
+                )?;
                 emit_class_row_set_owner(
                     program,
                     &cursors,
@@ -2688,6 +2705,12 @@ fn emit_class_row_insert(
         emit_class_value(program, value, row.column(column));
     }
     cursors.writer.insert(program, &row);
+    if matches!(
+        kind,
+        RelationKind::Table | RelationKind::View | RelationKind::MaterializedView
+    ) {
+        crate::type_catalog::emit_relation(program, ctx, new.namespace, new.name, oid_reg)?;
+    }
 
     // The oid of the table of an index, 0 for a relation that is not an
     // index. An index, and only an index, has a row in pg_index.

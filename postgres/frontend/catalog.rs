@@ -3573,7 +3573,7 @@ pub(crate) fn custom_type_name(conn: &Connection, oid: i64) -> Option<String> {
     };
     let name = quote_identifier(ty.typname);
     let found = crate::pg_type::resolve_type(conn, None, ty.typname);
-    let visible = matches!(found,Some(crate::pg_type::ResolvedType::User(found)) if found == type_catalog::key(&ty));
+    let visible = matches!(found, Some(crate::pg_type::ResolvedType::User(found) | crate::pg_type::ResolvedType::RowOfRelation(found)) if found == type_catalog::key(&ty));
     Some(if visible {
         format!("{name}{suffix}")
     } else {

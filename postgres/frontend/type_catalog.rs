@@ -13,7 +13,7 @@ use turso_pg_catalog::{CatalogTable, Oid, PgType};
 
 use crate::catalog::{pg_type_oid, role_oid};
 use crate::catalog_table::catalog;
-use crate::catalog_writer::{CatalogWriter, RowRegs};
+use crate::catalog_writer::{CatalogWriter, Duplicates, RowRegs};
 use crate::schema_state::{change_schema_state, emit_catalog_apply, schema_state};
 
 #[derive(Debug, Clone, Default)]
@@ -62,7 +62,7 @@ impl TypeCatalog {
         }
         for row in types.rows.values() {
             let valid = match row.typtype {
-                'd' | 'e' => types.rows.get(&row.typarray).is_some_and(|a| {
+                'd' | 'e' | 'c' => types.rows.get(&row.typarray).is_some_and(|a| {
                     a.typelem == row.oid && a.typnamespace == row.typnamespace && a.typtype == 'b'
                 }),
                 'b' => types
@@ -159,30 +159,37 @@ pub(crate) fn emit_create(
     name: &str,
     domain: Option<DomainDefinition<'_>>,
 ) -> Result<usize> {
-    let key = TypeKey::parse(name);
+    emit_pair(program, ctx, &TypeKey::parse(name), domain, None)
+}
+
+pub(crate) fn emit_relation(
+    program: &mut ProgramBuilder,
+    ctx: &CmdContext<'_>,
+    namespace: NamespaceId,
+    name: &str,
+    relation: usize,
+) -> Result<()> {
+    emit_pair(
+        program,
+        ctx,
+        &TypeKey::new(namespace, name),
+        None,
+        Some(relation),
+    )?;
+    Ok(())
+}
+
+fn emit_pair(
+    program: &mut ProgramBuilder,
+    ctx: &CmdContext<'_>,
+    key: &TypeKey,
+    domain: Option<DomainDefinition<'_>>,
+    relation: Option<usize>,
+) -> Result<usize> {
     let namespace = key.namespace().expect("a user type has a namespace");
     let owner = role_oid(ctx.connection.current_role()) as Oid;
-    if by_key(ctx.schema, &key).is_some() {
-        // FIXME(pg-catalog): PostgreSQL moves a conflicting generated
-        // array name aside. This needs a catalog update on the array row.
-        return Err(crate::error::not_supported(
-            "renaming an existing array type".to_owned(),
-        ));
-    }
-    let initial = format!("_{}", key.name());
-    let mut array_name =
-        turso_pg_parser::translator::clip_to_identifier_length(&initial).to_owned();
-    let mut suffix = 0;
-    while by_key(ctx.schema, &TypeKey::new(namespace, &array_name)).is_some()
-        || array_name == key.name()
-    {
-        suffix += 1;
-        array_name = turso_pg_parser::translator::make_object_name(
-            "",
-            Some(key.name()),
-            &suffix.to_string(),
-        );
-    }
+    check_type_name(ctx.schema, key)?;
+    let array_name = array_name(ctx.schema, namespace, key.name());
     let default = domain.and_then(|d| d.default).map(ToString::to_string);
     let mut element = PgType {
         oid: 0,
@@ -218,7 +225,22 @@ pub(crate) fn emit_create(
         typdefault: None,
         typacl: None,
     };
-    if let Some(domain) = domain {
+    if relation.is_some() {
+        let record = PgType::by_oid(2249).expect("record has a built-in row");
+        element = PgType {
+            typlen: -1,
+            typbyval: false,
+            typtype: 'c',
+            typcategory: 'C',
+            typinput: record.typinput,
+            typoutput: record.typoutput,
+            typreceive: record.typreceive,
+            typsend: record.typsend,
+            typalign: 'd',
+            typstorage: 'x',
+            ..element
+        };
+    } else if let Some(domain) = domain {
         let base = declared(ctx.schema, domain.base).ok_or_else(|| missing(domain.base))?;
         element = PgType {
             typlen: base.typlen,
@@ -261,9 +283,31 @@ pub(crate) fn emit_create(
         element,
         14,
         array_regs.rowid,
+        relation,
     );
-    emit_row(program, &writer, array_regs, array, 13, element_regs.rowid);
+    emit_row(
+        program,
+        &writer,
+        array_regs,
+        array,
+        13,
+        element_regs.rowid,
+        None,
+    );
     Ok(element_regs.rowid)
+}
+
+fn array_name(schema: &Schema, namespace: NamespaceId, name: &str) -> String {
+    let initial = format!("_{name}");
+    let mut array_name =
+        turso_pg_parser::translator::clip_to_identifier_length(&initial).to_owned();
+    let mut suffix = 0;
+    while by_key(schema, &TypeKey::new(namespace, &array_name)).is_some() || array_name == name {
+        suffix += 1;
+        array_name =
+            turso_pg_parser::translator::make_object_name("", Some(name), &suffix.to_string());
+    }
+    array_name
 }
 
 fn open_writer(program: &mut ProgramBuilder, schema: &Schema) -> Result<CatalogWriter> {
@@ -278,6 +322,7 @@ fn emit_row(
     ty: PgType<&str>,
     link: usize,
     other: usize,
+    relation: Option<usize>,
 ) {
     program.emit_string8(ty.typname.to_string(), row.column(1));
     let fields = [
@@ -321,10 +366,21 @@ fn emit_row(
             program.emit_int(value, dest);
         }
     }
+    if let Some(src_reg) = relation {
+        program.emit_insn(Insn::Copy {
+            src_reg,
+            dst_reg: row.column(11),
+            extra_amount: 0,
+        });
+    }
     if let Some(default) = ty.typdefault {
         program.emit_string8(default.to_string(), row.column(30));
     }
     writer.insert(program, &row);
+    publish(program, row);
+}
+
+fn publish(program: &mut ProgramBuilder, row: RowRegs) {
     let regs = std::iter::once(row.rowid)
         .chain(row.column(1)..row.column(PgType::COLUMN_TYPES.len()))
         .collect();
@@ -337,6 +393,14 @@ pub(crate) fn missing(name: &str) -> LimboError {
 
 pub(crate) fn emit_drop(program: &mut ProgramBuilder, schema: &Schema, name: &str) -> Result<()> {
     let ty = by_key(schema, &TypeKey::parse(name)).ok_or_else(|| missing(name))?;
+    drop_pair(program, schema, ty)
+}
+
+pub(crate) fn drop_pair(
+    program: &mut ProgramBuilder,
+    schema: &Schema,
+    ty: PgType<&str>,
+) -> Result<()> {
     if ty.typtype == 'e' {
         crate::enum_labels::emit_delete_enum_labels(program, schema, i64::from(ty.oid))?;
     }
@@ -374,4 +438,81 @@ impl CatalogApply for Change {
             }
         })
     }
+}
+
+pub(crate) fn relation_type<'a>(
+    schema: &'a Schema,
+    class: &crate::classes::RelationClass,
+) -> Option<PgType<&'a str>> {
+    if class.oid < crate::classes::FIRST_NORMAL_OBJECT_ID {
+        let oid = turso_pg_catalog::PgClass::by_oid(class.oid as Oid)?.reltype;
+        return by_oid(schema, i64::from(oid));
+    }
+    let row = by_key(schema, &TypeKey::new(class.relnamespace, &class.relname))?;
+    (i64::from(row.typrelid) == class.oid).then_some(row)
+}
+
+pub(crate) enum Alter<'a> {
+    Rename(&'a str),
+    Owner(i64),
+}
+
+/// A table's row type and its array keep their OIDs across a rename or
+/// a change of owner. Update the same rows so existing references survive.
+pub(crate) fn alter_relation(
+    program: &mut ProgramBuilder,
+    schema: &Schema,
+    class: &crate::classes::RelationClass,
+    alter: Alter<'_>,
+) -> Result<()> {
+    let Some(ty) = relation_type(schema, class) else {
+        return Ok(());
+    };
+    if let Alter::Rename(name) = alter {
+        check_type_name(schema, &TypeKey::new(class.relnamespace, name))?;
+    }
+    let writer = open_writer(program, schema)?;
+    for oid in [ty.typarray, ty.oid] {
+        let reg = program.alloc_register();
+        program.emit_int(i64::from(oid), reg);
+        let row = writer.seek_row(program, reg, format!("missing pg_type oid {oid}"));
+        match alter {
+            Alter::Rename(name) => {
+                let new = if oid == ty.typarray {
+                    array_name(schema, class.relnamespace, name)
+                } else {
+                    name.to_string()
+                };
+                writer.update(program, &row, &[1], Duplicates::Refuse, |program| {
+                    program.emit_string8(new, row.column(1))
+                });
+            }
+            Alter::Owner(owner) => {
+                writer.update(program, &row, &[3], Duplicates::Refuse, |program| {
+                    program.emit_int(owner, row.column(3))
+                })
+            }
+        }
+        emit_catalog_apply(program, Change::Drop(oid), vec![]);
+        publish(program, row);
+    }
+    Ok(())
+}
+
+fn check_type_name(schema: &Schema, key: &TypeKey) -> Result<()> {
+    if let Some(conflict) = by_key(schema, key) {
+        if conflict.typelem == 0 {
+            return Err(crate::error::sqlstate_error(
+                turso_pg_parser::sqlstate::SQLSTATE_DUPLICATE_OBJECT,
+                format!("type \"{}\" already exists", key.name()),
+                None,
+            ));
+        }
+        // FIXME(pg-catalog): PostgreSQL moves a conflicting generated
+        // array name aside. This needs a catalog update on the array row.
+        return Err(crate::error::not_supported(
+            "renaming an existing array type".to_owned(),
+        ));
+    }
+    Ok(())
 }

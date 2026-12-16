@@ -432,8 +432,6 @@ pub(crate) enum NamedTypeKind {
     BuiltIn { oid: i64, typname: &'static str },
     /// A type made by CREATE TYPE or CREATE DOMAIN, with its key.
     Custom { key: String },
-    /// The row type of a table, a view or a sequence.
-    RowOfRelation,
 }
 
 /// The type that `text` names, as PostgreSQL resolves a type name written as
@@ -475,7 +473,7 @@ pub(crate) fn lookup_written_type_name(
     };
     let takes_modifiers = match kind {
         NamedTypeKind::BuiltIn { oid, .. } => type_modifier_input(oid).is_some(),
-        NamedTypeKind::Custom { .. } | NamedTypeKind::RowOfRelation => false,
+        NamedTypeKind::Custom { .. } => false,
     };
     if !written.modifiers.is_empty() && !takes_modifiers {
         return Err(sqlstate_error(
@@ -567,7 +565,9 @@ fn lookup_type(conn: &Arc<Connection>, written: &WrittenTypeName) -> Option<(Nam
             key: type_def.to_string(),
         },
         ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_) => return None,
-        ResolvedType::RowOfRelation => NamedTypeKind::RowOfRelation,
+        ResolvedType::RowOfRelation(key) => NamedTypeKind::Custom {
+            key: key.to_string(),
+        },
     };
     Some((kind, written.array_dimensions + dimensions_of_name))
 }
