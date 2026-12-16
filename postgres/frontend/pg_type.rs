@@ -28,6 +28,7 @@ mod numeric;
 mod numeric_operators;
 mod oid;
 mod oid_alias;
+pub(crate) use oid_alias::regproc_text;
 mod operator_function;
 mod ordinal;
 mod pseudo;
@@ -328,7 +329,7 @@ macro_rules! built_in_types {
 /// another type without reading its text, such as point, xml or money, and a
 /// type that it refuses as the type of a column, such as time,
 /// has no row.
-pub(crate) static BUILT_IN_TYPES: [BuiltInType; 54] = built_in_types! {
+pub(crate) static BUILT_IN_TYPES: [BuiltInType; 55] = built_in_types! {
     (16, "bool", "B", true, 1, true, "c", "p", 1000, ",", &boolean::Boolean, InformationSchemaFacts::None),
     (17, "bytea", "U", false, -1, false, "i", "x", 1001, ",", &bytea::Bytea, InformationSchemaFacts::None),
     (18, "char", "Z", false, 1, true, "c", "p", 1002, ",", &byte_char::ByteChar, InformationSchemaFacts::None),
@@ -338,6 +339,7 @@ pub(crate) static BUILT_IN_TYPES: [BuiltInType; 54] = built_in_types! {
     // FIXME(registered-types): int2vector has no array yet: `int2vector[]` is refused, so typarray is 0 and not the 1006 of PostgreSQL.
     (22, "int2vector", "A", false, -1, false, "i", "p", 0, ",", &vector::Vector::Int2, InformationSchemaFacts::None),
     (23, "int4", "N", false, 4, true, "i", "p", 1007, ",", &IntegerType::Int4, InformationSchemaFacts::Integer { precision: 32 }),
+    (24, "regproc", "N", false, 4, true, "i", "p", 1008, ",", &oid_alias::OidAlias::Proc, InformationSchemaFacts::None),
     (25, "text", "S", true, -1, false, "i", "x", 1009, ",", &Text, InformationSchemaFacts::Text),
     (26, "oid", "N", true, 4, true, "i", "p", 1028, ",", &oid::Oid, InformationSchemaFacts::None),
     // FIXME(registered-types): oidvector has no array yet: `oidvector[]` is refused, so typarray is 0 and not the 1013 of PostgreSQL.
@@ -363,8 +365,8 @@ pub(crate) static BUILT_IN_TYPES: [BuiltInType; 54] = built_in_types! {
     // FIXME(registered-types): interval has no array yet: `interval[]` is refused, so typarray is 0 and not the 1187 of PostgreSQL.
     (1186, "interval", "T", false, 16, false, "d", "p", 0, ",", &datetime::interval::IntervalType, InformationSchemaFacts::Timestamp),
     (1700, "numeric", "N", false, -1, false, "i", "m", 1231, ",", &NumericType, InformationSchemaFacts::Numeric),
-    (2205, "regclass", "N", false, 4, true, "i", "p", 2210, ",", &oid_alias::OidAlias::RegClass, InformationSchemaFacts::None),
-    (2206, "regtype", "N", false, 4, true, "i", "p", 2211, ",", &oid_alias::OidAlias::RegType, InformationSchemaFacts::None),
+    (2205, "regclass", "N", false, 4, true, "i", "p", 2210, ",", &oid_alias::OidAlias::Class, InformationSchemaFacts::None),
+    (2206, "regtype", "N", false, 4, true, "i", "p", 2211, ",", &oid_alias::OidAlias::Type, InformationSchemaFacts::None),
     (32, "pg_ddl_command", "P", false, 8, true, "d", "p", 0, ",", &pseudo::Pseudo("pg_ddl_command"), InformationSchemaFacts::None),
     (269, "table_am_handler", "P", false, 4, true, "i", "p", 0, ",", &pseudo::Pseudo("table_am_handler"), InformationSchemaFacts::None),
     (325, "index_am_handler", "P", false, 4, true, "i", "p", 0, ",", &pseudo::Pseudo("index_am_handler"), InformationSchemaFacts::None),

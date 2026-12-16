@@ -52,6 +52,7 @@ pub(crate) enum CastType {
     RegClass,
     Uuid,
     RegType,
+    RegProc,
     Int2Vector,
     OidVector,
     Bytea,
@@ -92,6 +93,7 @@ impl CastType {
             Self::Oid => "oid",
             Self::RegClass => "regclass",
             Self::Uuid => "uuid",
+            Self::RegProc => "regproc",
             Self::RegType => "regtype",
             Self::Int2Vector => "int2vector",
             Self::OidVector => "oidvector",
@@ -138,6 +140,7 @@ impl CastType {
             "oid" => Self::Oid,
             "regclass" => Self::RegClass,
             "uuid" => Self::Uuid,
+            "regproc" => Self::RegProc,
             "regtype" => Self::RegType,
             "int2vector" => Self::Int2Vector,
             "oidvector" => Self::OidVector,
@@ -176,7 +179,7 @@ impl CastType {
             Self::Int2 => Some(i64::from(i16::MIN)),
             Self::Int4 => Some(i64::from(i32::MIN)),
             Self::Int8 => Some(i64::MIN),
-            Self::Oid | Self::RegClass | Self::RegType => Some(0),
+            Self::Oid | Self::RegClass | Self::RegType | Self::RegProc => Some(0),
             _ => None,
         }
     }
@@ -264,6 +267,13 @@ const CASTS: &[Cast] = &[
     cast(RegClass, Int4, A),
     cast(RegClass, Int8, A),
     cast(Text, RegClass, I),
+    cast(Int2, RegProc, I),
+    cast(Int4, RegProc, I),
+    cast(Int8, RegProc, I),
+    cast(Oid, RegProc, I),
+    cast(RegProc, Oid, I),
+    cast(RegProc, Int4, A),
+    cast(RegProc, Int8, A),
     cast(Int2, RegType, I),
     cast(Int4, RegType, I),
     cast(Int8, RegType, I),
@@ -502,7 +512,7 @@ pub(crate) fn convert(
     if target.is_float() {
         return to_float(value, source, target);
     }
-    if matches!(target, Oid | RegClass | RegType) {
+    if matches!(target, Oid | RegClass | RegType | RegProc) {
         return to_oid(value, source);
     }
     match target {
@@ -641,7 +651,9 @@ fn to_oid(value: &Value, source: CastType) -> Result<Value> {
 fn to_integer(value: &Value, source: CastType, target: CastType) -> Result<Value> {
     let number = match (value, source) {
         (Value::Text(text), CastType::Numeric) => numeric_text_to_i64(text.as_str(), target)?,
-        (Value::Numeric(Numeric::Integer(n)), Oid | RegClass | RegType) if target == Int4 => {
+        (Value::Numeric(Numeric::Integer(n)), Oid | RegClass | RegType | RegProc)
+            if target == Int4 =>
+        {
             i64::from(*n as u32 as i32)
         }
         (Value::Numeric(Numeric::Integer(n)), _) => *n,
@@ -782,6 +794,9 @@ fn to_text(connection: &Arc<Connection>, value: &Value, source: CastType) -> Res
             if *n == 0 { "false" } else { "true" }.to_string()
         }
         (Value::Numeric(Numeric::Integer(n)), CastType::RegClass) => regclass_text(connection, *n),
+        (Value::Numeric(Numeric::Integer(n)), CastType::RegProc) => {
+            crate::pg_type::regproc_text(connection, *n)
+        }
         (Value::Numeric(Numeric::Integer(n)), CastType::RegType) => regtype_text(connection, *n),
         (Value::Numeric(Numeric::Integer(stored)), CastType::Date) => i32::try_from(*stored)
             .map(date_text)

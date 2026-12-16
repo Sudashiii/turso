@@ -26,6 +26,7 @@ pub enum TextType {
     RegClass,
     /// An integer prints as the name of the type that has it as oid.
     RegType,
+    RegProc,
     /// An int2vector or an oidvector prints as its elements, separated by spaces.
     Vector,
 }
@@ -58,6 +59,7 @@ impl TextType {
         match name.to_ascii_uppercase().as_str() {
             "TIMESTAMPTZ" => Some(TextType::TimestampTz),
             "REGCLASS" => Some(TextType::RegClass),
+            "REGPROC" => Some(TextType::RegProc),
             "REGTYPE" => Some(TextType::RegType),
             "INT2VECTOR" | "OIDVECTOR" => Some(TextType::Vector),
             _ => None,
@@ -107,6 +109,9 @@ pub fn value_text<'a>(
         Value::Null => return None,
         Value::Numeric(Numeric::Integer(i)) if *text_type == TextType::RegClass => {
             Cow::Owned(regclass_text(connection, *i))
+        }
+        Value::Numeric(Numeric::Integer(i)) if *text_type == TextType::RegProc => {
+            Cow::Owned(crate::pg_type::regproc_text(connection, *i))
         }
         Value::Numeric(Numeric::Integer(i)) if *text_type == TextType::RegType => {
             Cow::Owned(regtype_text(connection, *i))

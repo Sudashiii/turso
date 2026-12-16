@@ -993,6 +993,42 @@ pub(crate) fn find_named_function(
     Ok(None)
 }
 
+/// A regproc name has no argument list. An earlier schema hides only
+/// functions with the same signature, so a later overload makes it ambiguous.
+pub(crate) fn find_regproc(
+    conn: &Connection,
+    target: &PgFunctionTarget,
+) -> turso_core::Result<Option<i64>> {
+    let schema = conn.current_schema();
+    let Some(first) = find_named_function(conn, &schema, target, true)? else {
+        return Ok(None);
+    };
+    if target.schema.is_none() {
+        let functions = &schema_state::schema_state(&schema)
+            .expect("the schema contains the first function")
+            .functions;
+        let types: Vec<_> = first
+            .definition()?
+            .parameters
+            .iter()
+            .map(|parameter| parameter.type_name.clone())
+            .collect();
+        for namespace in search_namespaces(conn.search_order().into_iter().map(|q| q.target)) {
+            if functions
+                .in_namespace(namespace)
+                .any(|f| f.name == target.name && !f.has_argument_types(&types))
+            {
+                return Err(sqlstate_error(
+                    SQLSTATE_AMBIGUOUS_FUNCTION,
+                    format!("more than one function named \"{}\"", target.name),
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(Some(first.oid))
+}
+
 /// A description of the first object outside `namespace` that calls a
 /// function of `namespace`, such as `the default of column v in table t
 /// depends on function f()`. DROP SCHEMA ... CASCADE drops the functions of

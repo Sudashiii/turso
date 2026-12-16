@@ -654,6 +654,7 @@ fn registered_cast_type(name: &str) -> Option<CastType> {
         "name" => Name,
         "text" => Text,
         "regtype" => RegType,
+        "regproc" => RegProc,
         "int2vector" => Int2Vector,
         "oidvector" => OidVector,
         "bytea" => Bytea,
@@ -714,7 +715,6 @@ fn named_cast_type(name: &str, place: NamePlace) -> Option<CastType> {
 /// The built-in types whose casts the engine decides.
 const ENGINE_RULE_TYPES: &[&str] = &[
     "time",
-    "regproc",
     "regprocedure",
     "regoper",
     "regoperator",

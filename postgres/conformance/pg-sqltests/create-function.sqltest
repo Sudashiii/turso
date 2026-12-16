@@ -4221,7 +4221,59 @@ expect @tursopg error {
     no such column: prosupport
 }
 
-@compat-gap "type:regproc"
+test regproc-qualifies-overloaded-functions {
+    CREATE FUNCTION label(x int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    CREATE FUNCTION label(x text, y int) RETURNS text LANGUAGE SQL AS 'SELECT x';
+    SELECT oid::regproc FROM pg_proc WHERE proname = 'label';
+    SELECT 1396::regproc;
+}
+expect {
+    public.label
+    public.label
+    pg_catalog.abs
+}
+
+test regproc-qualifies-a-builtin-with-a-visible-overload {
+    CREATE FUNCTION int4in(x int, y int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    SELECT 42::regproc;
+}
+expect {
+    pg_catalog.int4in
+}
+
+test regproc-finds-overloads-in-later-schemas {
+    CREATE SCHEMA s;
+    CREATE FUNCTION public.label(x int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    CREATE FUNCTION s.label(x int, y int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    SET search_path = public, s;
+    SELECT oid::regproc FROM pg_proc WHERE proname = 'label' ORDER BY oid;
+}
+expect {
+    public.label
+    s.label
+}
+
+test regproc-rejects-overloads-in-later-schemas {
+    CREATE SCHEMA s;
+    CREATE FUNCTION public.label(x int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    CREATE FUNCTION s.label(x int, y int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    SET search_path = public, s;
+    SELECT 'label'::regproc;
+}
+@sqlstate 42725
+expect error {}
+
+test regproc-hides-the-same-signature-in-a-later-schema {
+    CREATE SCHEMA s;
+    CREATE FUNCTION public.label(x int) RETURNS int LANGUAGE SQL AS 'SELECT x';
+    CREATE FUNCTION s.label(y int) RETURNS int LANGUAGE SQL AS 'SELECT y';
+    SET search_path = public, s;
+    SELECT 'label'::regproc::oid = 'public.label'::regproc::oid;
+}
+expect {
+    t
+}
+
 test regproc-of-a-sql-function {
     CREATE FUNCTION label(id int, name text) RETURNS text LANGUAGE sql AS 'SELECT name';
     SELECT oid::regproc FROM pg_proc WHERE proname = 'label';
@@ -4229,20 +4281,13 @@ test regproc-of-a-sql-function {
 expect {
     label
 }
-expect @tursopg {
-    16384
-}
 
-@compat-gap "type:regproc"
 test name-of-a-sql-function-as-regproc {
     CREATE FUNCTION label(id int, name text) RETURNS text LANGUAGE sql AS 'SELECT name';
     SELECT 'label'::regproc;
 }
 expect {
     label
-}
-expect @tursopg {
-    0
 }
 
 @compat-gap "type:regprocedure"
