@@ -417,3 +417,15 @@ test a-message-about-a-type-of-a-schema-shows-the-name-that-the-user-wrote {
 expect error {
     collations are not supported by type (s\.)?color
 }
+
+test generated-array-shadows-a-later-enum-on-the-search-path {
+    CREATE SCHEMA s;
+    CREATE TYPE public.mood AS ENUM ('a');
+    CREATE TYPE s._mood AS ENUM ('b');
+    SET search_path = public, s;
+    SELECT '_mood'::regtype::oid = 'mood[]'::regtype::oid,
+           's._mood'::regtype::text;
+}
+expect {
+    t|s._mood
+}

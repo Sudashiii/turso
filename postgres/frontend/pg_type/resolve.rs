@@ -27,6 +27,8 @@ pub(crate) enum ResolvedType {
     User(TypeKey),
     /// The row type of a table or a view.
     RowOfRelation(TypeKey),
+    /// A generated array named directly. Stores the OID of its element.
+    UserArray(turso_pg_catalog::Oid),
 }
 
 /// The type that `schema.name` means. A name without a schema is looked up in
@@ -68,18 +70,13 @@ fn resolve_in_schema(conn: &Connection, schema: &str, name: &str) -> Option<Reso
     let key = TypeKey::new(namespace.target.id, name);
     let row = type_catalog::by_key(&schema, &key)?;
     if row.typelem != 0 {
-        return None;
+        return Some(ResolvedType::UserArray(row.typelem));
     }
-    Some(resolved_user_type(&row))
-}
-
-fn resolved_user_type(row: &turso_pg_catalog::PgType<&str>) -> ResolvedType {
-    let key = type_catalog::key(row);
-    if row.typtype == 'c' {
+    Some(if row.typtype == 'c' {
         ResolvedType::RowOfRelation(key)
     } else {
         ResolvedType::User(key)
-    }
+    })
 }
 
 pub(crate) fn type_exists(conn: &Connection, schema: Option<&str>, name: &str) -> bool {
@@ -91,7 +88,7 @@ pub(crate) fn type_has_array(conn: &Connection, schema: Option<&str>, name: &str
     match resolve_type(conn, schema, name) {
         Some(ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row)) => row.typarray != 0,
         Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) => true,
-        None => false,
+        Some(ResolvedType::UserArray(_)) | None => false,
     }
 }
 
@@ -162,8 +159,7 @@ fn cast_target_key(
     match resolved {
         Some(ResolvedType::User(type_def)) => Ok(Some(type_def.to_string())),
         Some(ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_)) => Ok(None),
-        Some(ResolvedType::RowOfRelation(_)) => Err(unsupported_cast_target(&written_name)),
-        None if dimensions == 0 && array_element_type(conn, schema, name).is_some() => {
+        Some(ResolvedType::RowOfRelation(_) | ResolvedType::UserArray(_)) => {
             Err(unsupported_cast_target(&written_name))
         }
         None => {
@@ -186,9 +182,11 @@ pub(crate) fn is_array_of_array(
         return false;
     }
     match resolve_type(conn, schema, name) {
-        Some(ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_)) => name.starts_with('_'),
-        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) => false,
-        None => array_element_type(conn, schema, name).is_some(),
+        Some(ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row)) => {
+            super::array_element(row).is_some()
+        }
+        Some(ResolvedType::UserArray(_)) => true,
+        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) | None => false,
     }
 }
 
@@ -197,36 +195,6 @@ fn unsupported_cast_target(written_name: &str) -> ParseError {
         SQLSTATE_FEATURE_NOT_SUPPORTED,
         format!("casts of type {written_name} are not supported"),
     )
-}
-
-/// The user type or relation whose array type `schema.name` is.
-pub(crate) fn array_element_type(
-    conn: &Connection,
-    schema: Option<&str>,
-    name: &str,
-) -> Option<ResolvedType> {
-    let schemas = schema.map_or_else(|| current_schemas(conn, true), |name| vec![name.to_owned()]);
-    for ns in schemas {
-        if !has_schema_usage(conn, &ns) {
-            continue;
-        }
-        let Some(namespace) = conn.qualifier(&ns) else {
-            continue;
-        };
-        if namespace.database_id() != MAIN_DB_ID {
-            continue;
-        }
-        let schema = conn.current_schema();
-        let key = TypeKey::new(namespace.target.id, name);
-        if let Some(array) = type_catalog::by_key(&schema, &key) {
-            if array.typelem == 0 {
-                return None;
-            }
-            let element = type_catalog::by_oid(&schema, i64::from(array.typelem))?;
-            return Some(resolved_user_type(&element));
-        }
-    }
-    None
 }
 
 /// The SQLSTATE and the message for `written_name`, a name that no type has.

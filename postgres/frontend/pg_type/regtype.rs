@@ -1,7 +1,7 @@
 //! PostgreSQL's regtype type: the oid of a type.
 
 use super::oid::oid_input;
-use super::{lookup_type_name, type_format_name, NamedTypeKind};
+use super::{lookup_type_name, type_format_name};
 use crate::catalog::custom_type_name;
 use crate::error::not_supported;
 use crate::type_catalog;
@@ -22,14 +22,7 @@ pub(crate) fn regtype_oid_of_text(conn: &Arc<Connection>, text: &str) -> Result<
         };
     }
     let named = lookup_type_name(conn, text)?;
-    let element_oid = match named.kind {
-        NamedTypeKind::BuiltIn { oid, .. } => oid,
-        NamedTypeKind::Custom { key } => i64::from(
-            type_catalog::declared(&conn.current_schema(), &key)
-                .ok_or_else(|| type_catalog::missing(&key))?
-                .oid,
-        ),
-    };
+    let element_oid = named.element_oid;
     if named.array_dimensions == 0 {
         return Ok(element_oid);
     }

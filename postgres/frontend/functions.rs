@@ -7,9 +7,7 @@ use crate::namespace::acl::{
     role_has_schema_privileges, schema_named, schema_of_oid, SchemaPrivilegeQuery,
 };
 use crate::pg_type::StoredInterval;
-use crate::pg_type::{
-    built_in_type_named, char_text, lookup_type_name, regtype_text, type_input, NamedTypeKind,
-};
+use crate::pg_type::{char_text, lookup_type_name, regtype_text, type_input};
 use crate::settings::{find_parameter, Parameter, SettingScope};
 use std::collections::HashSet;
 use std::fmt;
@@ -2778,7 +2776,6 @@ fn format_type_in(connection: &Connection, type_oid: i64, typemod: Option<i64>) 
     format_type(type_oid, typemod)
 }
 
-/// FIXME(pg-catalog): The name of each type comes from the type that tursopg registers, or from its row in `BUILT_IN_TYPES`, because pg_type does not say how `format_type` prints a type. A rule in pg_type for that replaces both.
 /// The name of a type as `format_type` prints it: `-` for the oid 0 and `???`
 /// for an oid that no type of tursopg has.
 pub(crate) fn format_type(type_oid: i64, typemod: Option<i64>) -> String {
@@ -2803,14 +2800,6 @@ fn exec_pg_input_is_valid(
         Value::Null => return Ok(None),
         other => other.to_string(),
     };
-    // FIXME(pg-class): Catalog row types are missing from type lookup. PostgreSQL
-    // gives pg_class a composite row type whose INPUT is record_in, so
-    // pg_input_is_valid('1', 'pg_class') returns false for a malformed record.
-    // We instead raise 42704 before checking the input. The pg_class work must
-    // register relation row types in pg_type, expose their field types, and
-    // connect them to record_in. Then flip pg-input-is-valid-catalog-row-type
-    // in postgres/conformance/pg-sqltests/functions.sqltest: keep PostgreSQL's
-    // expected result and remove @compat-gap and the expect @tursopg block.
     let error = validate_pg_input(conn, &input, type_name.as_str())?;
     Ok(Some(Boolean(error.is_none())))
 }
@@ -2940,10 +2929,16 @@ pub(crate) fn validate_pg_input(
 ) -> Result<Option<InputError>> {
     let ty = lookup_type_name(conn, type_name)?;
     // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal (see `Type::input`).
-    let element_name = match ty.kind {
-        NamedTypeKind::BuiltIn { typname, .. } => typname,
-        NamedTypeKind::Custom { .. } => ty.written_name.as_str(),
-    };
+    let oid = ty.element_oid;
+    let builtin = turso_pg_catalog::PgType::by_oid(oid as u32);
+    if builtin.is_some() && crate::pg_type::built_in_type(oid).is_none() {
+        return Err(sqlstate_error(
+            SQLSTATE_FEATURE_NOT_SUPPORTED,
+            format!("type \"{}\" is not supported", ty.written_name),
+            None,
+        ));
+    }
+    let element_name = builtin.map_or(ty.written_name.as_str(), |row| row.typname);
     let not_supported = || {
         sqlstate_error(
             SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -2954,7 +2949,7 @@ pub(crate) fn validate_pg_input(
             None,
         )
     };
-    let NamedTypeKind::BuiltIn { oid, typname } = ty.kind else {
+    let Some(typname) = builtin.map(|row| row.typname) else {
         return Err(not_supported());
     };
     if ty.array_dimensions > 0 {
@@ -2980,9 +2975,8 @@ pub(crate) fn validate_pg_input(
 /// has no connection, so only a type that does not look at the database is
 /// read by its INPUT.
 pub(crate) fn built_in_input_error(typname: &str, text: &str) -> Option<InputError> {
-    let read = built_in_type_named(typname)
-        .filter(|(_, _, dimensions_of_name)| *dimensions_of_name == 0)
-        .and_then(|(oid, _, _)| type_input(oid));
+    let read = turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, typname)
+        .and_then(|row| type_input(i64::from(row.oid)));
     match read {
         Some(read) => input_error_of(read(None, text)),
         None => hand_written_input_error(typname, None, text).flatten(),

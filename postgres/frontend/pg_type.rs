@@ -80,8 +80,7 @@ pub(crate) use oid::{check_oid_range, oid_input};
 pub(crate) use regclass::{parse_regclass, RegClassInput};
 pub(crate) use regtype::{regtype_oid_of_text, regtype_text};
 pub(crate) use resolve::{
-    array_element_type, is_array_of_array, missing_type, resolve_type, resolve_user_type,
-    type_exists, type_has_array, ResolvedType,
+    resolve_type, resolve_user_type, type_exists, type_has_array, ResolvedType,
 };
 pub use text::Text;
 pub(crate) use uuid::{random_uuid, uuid_output};
@@ -106,7 +105,7 @@ use turso_core::{Connection, LimboError, Result};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_FEATURE_NOT_SUPPORTED, SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_SYNTAX_ERROR,
 };
-use turso_pg_parser::{ParseError, WrittenTypeName};
+use turso_pg_parser::ParseError;
 
 /// What information_schema.columns says about the size of the values of a type: the
 /// length, the precision, the scale and the radix of the digits.
@@ -345,25 +344,43 @@ static BUILT_IN_TYPES: [BuiltInType; 55] = built_in_types! {
     (3802, &json::Jsonb, InformationSchemaFacts::None),
 };
 
-impl BuiltInType {
-    /// The name that `format_type` prints for the type with the modifier
-    /// `typmod` (see `FormatName::render`).
-    fn format_name(&self, typmod: Option<i64>) -> String {
-        self.support.format_name().render(typmod)
+/// The name of a built-in type. A type can have a catalog entry even
+/// when the engine cannot read its values.
+pub(crate) fn type_format_name(oid: i64, typmod: Option<i64>) -> Option<String> {
+    use turso_pg_catalog::{PgNamespace, PgType, PG_CATALOG_NAMESPACE};
+    let row = PgType::by_oid(oid.try_into().ok()?)?;
+    if let Some(element) = array_element(row) {
+        return Some(format!(
+            "{}[]",
+            type_format_name(element.oid.into(), typmod)?
+        ));
     }
+    if let Some(ty) = built_in_type(oid) {
+        return Some(ty.support.format_name().render(typmod));
+    }
+    let name = turso_pg_parser::quote_identifier(row.typname);
+    if row.typnamespace != PG_CATALOG_NAMESPACE {
+        let schema = PgNamespace::by_oid(row.typnamespace)?;
+        return Some(format!(
+            "{}.{name}",
+            turso_pg_parser::quote_identifier(schema.nspname)
+        ));
+    }
+    // FIXME(pg-catalog): format_type uses the SQL spelling of these
+    // types. Move these rules to their formatters when they have codecs.
+    Some(match row.typname {
+        "timetz" => "time with time zone".to_owned(),
+        "bit" => "bit".to_owned(),
+        "varbit" => "bit varying".to_owned(),
+        _ => name,
+    })
 }
 
-/// The name that `format_type` prints for the type with the oid `oid` and the
-/// modifier `typmod` (-1 when there is none), or None when tursopg has no
-/// type with that oid. The array of a type is the name of the type and `[]`.
-pub(crate) fn type_format_name(oid: i64, typmod: Option<i64>) -> Option<String> {
-    if let Some(ty) = built_in_type(oid) {
-        return Some(ty.format_name(typmod));
-    }
-    if let Some(element) = built_in_array_element(oid) {
-        return Some(format!("{}[]", element.format_name(typmod)));
-    }
-    None
+/// Vectors also have typelem, but only arrays have a link back from
+/// their element.
+fn array_element(row: &turso_pg_catalog::PgType) -> Option<&'static turso_pg_catalog::PgType> {
+    let element = turso_pg_catalog::PgType::by_oid(row.typelem)?;
+    (element.typarray == row.oid).then_some(element)
 }
 
 /// The built-in type whose pg_type row has `oid`.
@@ -374,8 +391,7 @@ pub(crate) fn built_in_type(oid: i64) -> Option<&'static BuiltInType> {
 /// The built-in type whose array has the pg_type row with `oid`.
 pub(crate) fn built_in_array_element(oid: i64) -> Option<&'static BuiltInType> {
     let row = turso_pg_catalog::PgType::by_oid(oid.try_into().ok()?)?;
-    let element = built_in_type(i64::from(row.typelem))?;
-    (element.catalog().typarray == row.oid).then_some(element)
+    built_in_type(i64::from(array_element(row)?.oid))
 }
 
 /// Adds the types that the frontend registers to `builder`. Each one replaces
@@ -409,87 +425,76 @@ pub(crate) fn input_of_type_that_stores_no_text(declared_type: &str) -> Option<T
         .flatten()
 }
 
-// FIXME(pg-catalog): `lookup_type_name` is the one place that says what a type name written as text is. The names written in a statement do not come here yet: the translator of turso_pg_parser maps them by its own lists (`map_pg_type`, `cast_target_type`, and `BASE_TYPES`, `PSEUDO_TYPES` and `POLYMORPHIC_TYPES` in create_function.rs) and passes a name it does not know on. A cast is the exception: the translator asks `resolve_user_type` what the name of its type means, which refuses `1::nosuchtype`. `pg_type_oid` of catalog.rs is not a lookup of a written name: it reads the type of a stored column, and knows names of SQLite such as `tinyint`. When casts, column types and function signatures resolve their type names here, those lists go away.
-
-/// A type that a name written in SQL stands for.
+/// A type name as PostgreSQL reads it from text.
 #[derive(Debug)]
 pub(crate) struct NamedType {
-    /// The name of the type as PostgreSQL writes it in an error, with its
-    /// schema when the name was written with one.
     pub(crate) written_name: String,
-    /// The modifiers written after the name, such as 10 and 2 in
-    /// `numeric(10, 2)`.
     pub(crate) modifiers: Vec<i64>,
-    /// How many array dimensions the name has, for `int[]` and for `_int4`.
     pub(crate) array_dimensions: u32,
-    pub(crate) kind: NamedTypeKind,
+    pub(crate) element_oid: i64,
 }
 
-#[derive(Debug)]
-pub(crate) enum NamedTypeKind {
-    /// A type with a row in the pg_type of tursopg, and the typname of the
-    /// row.
-    BuiltIn { oid: i64, typname: &'static str },
-    /// A type made by CREATE TYPE or CREATE DOMAIN, with its key.
-    Custom { key: String },
-}
-
-/// The type that `text` names, as PostgreSQL resolves a type name written as
-/// text: its grammar reads the name (`parseTypeString`), and the name is
-/// looked up in `pg_catalog` and then in the schemas of the search path.
-/// Text that is not a type name fails with 42601, a name of no type with
-/// 42704, and a type of PostgreSQL that tursopg does not have with 0A000.
+/// Resolve the name before checking for a codec. A regtype value needs
+/// only the OID, while pg_input_is_valid also needs the input function.
 pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<NamedType> {
     let written = turso_pg_parser::parse_type_name(text).map_err(crate::error::sql_parse_error)?;
-    lookup_written_type_name(conn, written)
-}
-
-/// The type that a name already read from a statement stands for, found as
-/// `lookup_type_name` finds the type of a name written as text.
-pub(crate) fn lookup_written_type_name(
-    conn: &Arc<Connection>,
-    written: WrittenTypeName,
-) -> Result<NamedType> {
     let written_name = written.qualified_name();
-    let Some((kind, array_dimensions)) = lookup_type(conn, &written) else {
-        let schema = written.schema.as_deref();
-        let dimensions = written.array_dimensions as usize;
-        let array_of_array = is_array_of_array(conn, schema, &written.name, dimensions);
-        if let (false, Some(ResolvedType::OnlyInPostgres(_))) =
-            (array_of_array, resolve_type(conn, schema, &written.name))
-        {
+    let schema = written.schema.as_deref();
+    let name = &written.name;
+    let mut dimensions = written.array_dimensions;
+    let missing = || {
+        let name = format!(
+            "{written_name}{}",
+            "[]".repeat(written.array_dimensions as usize)
+        );
+        let (code, message) = resolve::missing_type(conn, schema, &name);
+        sqlstate_error(code, message, None)
+    };
+    let resolved = resolve_type(conn, schema, name).ok_or_else(missing)?;
+    let mut array = |element| {
+        if dimensions != 0 {
+            return Err(missing());
+        }
+        dimensions = 1;
+        Ok(element)
+    };
+    let element_oid = match resolved {
+        ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row) => {
+            match array_element(row) {
+                Some(element) => array(element.oid)?,
+                None => row.oid,
+            }
+        }
+        ResolvedType::UserArray(element) => array(element)?,
+        ResolvedType::User(key) | ResolvedType::RowOfRelation(key) => {
+            crate::type_catalog::by_key(&conn.current_schema(), &key)
+                .ok_or_else(|| crate::type_catalog::missing(name))?
+                .oid
+        }
+    };
+    let element_oid = i64::from(element_oid);
+    if !written.modifiers.is_empty() {
+        if type_modifier_input(element_oid).is_none() {
             return Err(sqlstate_error(
-                SQLSTATE_FEATURE_NOT_SUPPORTED,
-                format!("type \"{written_name}\" is not supported"),
+                SQLSTATE_SYNTAX_ERROR,
+                format!("type modifier is not allowed for type \"{written_name}\""),
                 None,
             ));
         }
-        let written_name = match array_of_array {
-            true => format!("{written_name}{}", "[]".repeat(dimensions)),
-            false => written_name,
-        };
-        let (sqlstate, message) = missing_type(conn, schema, &written_name);
-        return Err(sqlstate_error(sqlstate, message, None));
-    };
-    let takes_modifiers = match kind {
-        NamedTypeKind::BuiltIn { oid, .. } => type_modifier_input(oid).is_some(),
-        NamedTypeKind::Custom { .. } => false,
-    };
-    if !written.modifiers.is_empty() && !takes_modifiers {
-        return Err(sqlstate_error(
-            SQLSTATE_SYNTAX_ERROR,
-            format!("type modifier is not allowed for type \"{written_name}\""),
-            None,
-        ));
-    }
-    if let (false, NamedTypeKind::BuiltIn { oid, .. }) = (written.modifiers.is_empty(), &kind) {
-        type_modifier(*oid, &written.modifiers)?;
+        if built_in_type(element_oid).is_none() {
+            return Err(sqlstate_error(
+                SQLSTATE_FEATURE_NOT_SUPPORTED,
+                format!("type modifiers for {written_name} are not supported"),
+                None,
+            ));
+        }
+        type_modifier(element_oid, &written.modifiers)?;
     }
     Ok(NamedType {
         written_name,
         modifiers: written.modifiers,
-        array_dimensions,
-        kind,
+        array_dimensions: dimensions,
+        element_oid,
     })
 }
 
@@ -540,49 +545,6 @@ pub(crate) fn check_written_modifiers(name: &str, modifiers: &[i64]) -> Result<(
     }
     type_modifier(i64::from(element_row.oid), modifiers)?;
     Ok(())
-}
-
-fn lookup_type(conn: &Arc<Connection>, written: &WrittenTypeName) -> Option<(NamedTypeKind, u32)> {
-    let schema = written.schema.as_deref();
-    let dimensions = written.array_dimensions as usize;
-    if is_array_of_array(conn, schema, &written.name, dimensions) {
-        return None;
-    }
-    if schema.is_none_or(|schema| schema == "pg_catalog") {
-        if let Some((oid, typname, dimensions_of_name)) = built_in_type_named(&written.name) {
-            return Some((
-                NamedTypeKind::BuiltIn { oid, typname },
-                written.array_dimensions + dimensions_of_name,
-            ));
-        }
-    }
-    let (resolved, dimensions_of_name) = match resolve_type(conn, schema, &written.name) {
-        Some(resolved) => (resolved, 0),
-        None => (array_element_type(conn, schema, &written.name)?, 1),
-    };
-    let kind = match resolved {
-        ResolvedType::User(type_def) => NamedTypeKind::Custom {
-            key: type_def.to_string(),
-        },
-        ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_) => return None,
-        ResolvedType::RowOfRelation(key) => NamedTypeKind::Custom {
-            key: key.to_string(),
-        },
-    };
-    Some((kind, written.array_dimensions + dimensions_of_name))
-}
-
-/// The oid and the typname of the built-in type whose pg_type row has the
-/// name `typname`, and 1 when the name is that of the row of its array, such
-/// as `_int4`: the oid and the typname are then those of the element type.
-pub(crate) fn built_in_type_named(typname: &str) -> Option<(i64, &'static str, u32)> {
-    let row = turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, typname)?;
-    let oid = i64::from(row.oid);
-    if built_in_type(oid).is_some() {
-        return Some((oid, row.typname, 0));
-    }
-    let element = built_in_array_element(oid)?;
-    Some((element.oid, element.catalog().typname, 1))
 }
 
 #[cfg(test)]

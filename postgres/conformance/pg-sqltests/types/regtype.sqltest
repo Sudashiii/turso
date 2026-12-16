@@ -418,3 +418,11 @@ test regtype-refuses-three-modifiers-for-numeric {
 }
 @sqlstate 22023
 expect error {}
+
+test regtype-can-name-catalog-rows-without-a-value-codec {
+    SELECT 'point'::regtype::oid, '_point'::regtype::text, 'pg_class'::regtype::text,
+           format_type(600, NULL), format_type(1017, NULL);
+}
+expect {
+    600|point[]|pg_class|point|point[]
+}
