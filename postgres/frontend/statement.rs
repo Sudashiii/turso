@@ -478,6 +478,36 @@ impl Statement {
         self.inner.get_connection()
     }
 
+    /// The type sent in RowDescription. A domain uses its base type on the wire.
+    pub fn result_type(&self, index: usize) -> Option<(u32, String, String)> {
+        use crate::type_catalog::{by_oid, declared};
+        use turso_core::{ColumnTypeKind, NamespaceId};
+
+        let info = self.get_column_type_info(index).ok()??;
+        let schema = self.connection().current_schema();
+        let mut row = match info.kind {
+            ColumnTypeKind::Struct | ColumnTypeKind::Union => declared(&schema, "jsonb"),
+            _ => info
+                .dialect_type
+                .and_then(|ty| by_oid(&schema, ty.id.0.into()))
+                .or_else(|| declared(&schema, &info.declared_name))
+                .or_else(|| declared(&schema, info.base_type.as_deref()?)),
+        }?;
+        if info.array_dimensions > 0 && row.typarray != 0 {
+            row = by_oid(&schema, row.typarray.into())?;
+        }
+        while row.typtype == 'd' {
+            row = by_oid(&schema, row.typbasetype.into())?;
+        }
+        if row.typname == "unknown" && row.typtype == 'p' {
+            return None;
+        }
+        let namespace = turso_pg_catalog::PgNamespace::by_oid(row.typnamespace)
+            .map(|ns| ns.nspname)
+            .or_else(|| schema.namespace_name(NamespaceId::new(row.typnamespace)))?;
+        Some((row.oid, row.typname.to_owned(), namespace.to_owned()))
+    }
+
     pub fn bind_at(&mut self, index: NonZero<usize>, value: Value) -> Result<()> {
         self.inner.bind_at(index, value).map_err(Into::into)
     }

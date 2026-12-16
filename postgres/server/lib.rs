@@ -746,93 +746,13 @@ impl BinaryEncoding {
     }
 }
 
-/// Decide the PG wire type for a result column.
-///
-/// `get_column_type_info` is the single source of truth: it handles direct
-/// table-column references (declared name, array depth, custom-type kind,
-/// resolved primitive), bare literals (`SELECT 42` -> INTEGER), and typed
-/// expressions like CAST. When it returns `Ok(None)` (no determined primitive)
-/// or `Err` (custom types not enabled — won't happen in PG mode, but the wire
-/// layer shouldn't panic if it does), the safe default is TEXT;
-/// `encode_value` already handles per-value type mismatches.
+/// pgwire knows the built-in OIDs. User types carry their catalog identity.
 fn resolve_pg_type_for_column(stmt: &turso_pg::Statement, idx: usize) -> Type {
-    use turso_core::ColumnTypeKind;
-
-    let Some(info) = stmt.get_column_type_info(idx).ok().flatten() else {
+    let Some((oid, name, namespace)) = stmt.result_type(idx) else {
         return Type::TEXT;
     };
-    // STRUCT and UNION columns live as BLOBs on disk, but exposing them as
-    // BYTEA would force clients to deal with raw bytes. Map them to JSONB so
-    // libpq/psql/JDBC see structured data they can introspect.
-    let mut base = match info.kind {
-        ColumnTypeKind::Struct | ColumnTypeKind::Union => Type::JSONB,
-        _ => {
-            // Prefer the declared name (the user-visible type), then fall
-            // back to the resolved base for custom/domain types whose
-            // declared name isn't in the lookup table.
-            let mapped = sqlite_type_to_pg_type(&info.declared_name);
-            if mapped == Type::TEXT {
-                info.base_type
-                    .as_deref()
-                    .map(sqlite_type_to_pg_type)
-                    .unwrap_or(Type::TEXT)
-            } else {
-                mapped
-            }
-        }
-    };
-    if info.array_dimensions > 0 {
-        base = scalar_pg_type_to_array_type(&base);
-    }
-    base
-}
-
-/// FIXME(pg-catalog): This hand-codes typarray of pg_type, and sends an array of any type it does not list as text[]. A lookup of typarray in a pg_type table replaces this.
-/// Map a scalar PG type to its array counterpart.
-fn scalar_pg_type_to_array_type(scalar: &Type) -> Type {
-    if *scalar == Type::INT2 {
-        Type::INT2_ARRAY
-    } else if *scalar == Type::INT4 {
-        Type::INT4_ARRAY
-    } else if *scalar == Type::INT8 {
-        Type::INT8_ARRAY
-    } else if *scalar == Type::FLOAT8 {
-        Type::FLOAT8_ARRAY
-    } else if *scalar == Type::BOOL {
-        Type::BOOL_ARRAY
-    } else if *scalar == Type::TEXT || *scalar == Type::VARCHAR {
-        Type::TEXT_ARRAY
-    } else if *scalar == Type::UUID {
-        Type::UUID_ARRAY
-    } else if *scalar == Type::JSON {
-        Type::JSON_ARRAY
-    } else if *scalar == Type::JSONB {
-        Type::JSONB_ARRAY
-    } else if *scalar == Type::DATE {
-        Type::DATE_ARRAY
-    } else if *scalar == Type::TIME {
-        Type::TIME_ARRAY
-    } else if *scalar == Type::TIMESTAMP {
-        Type::TIMESTAMP_ARRAY
-    } else if *scalar == Type::TIMESTAMPTZ {
-        Type::TIMESTAMPTZ_ARRAY
-    } else if *scalar == Type::INET {
-        Type::INET_ARRAY
-    } else if *scalar == Type::CIDR {
-        Type::CIDR_ARRAY
-    } else if *scalar == Type::MACADDR {
-        Type::MACADDR_ARRAY
-    } else if *scalar == Type::MACADDR8 {
-        Type::MACADDR8_ARRAY
-    } else if *scalar == Type::NUMERIC {
-        Type::NUMERIC_ARRAY
-    } else if *scalar == Type::BYTEA {
-        Type::BYTEA_ARRAY
-    } else if *scalar == Type::FLOAT4 {
-        Type::FLOAT4_ARRAY
-    } else {
-        Type::TEXT_ARRAY
-    }
+    Type::from_oid(oid)
+        .unwrap_or_else(|| Type::new(name, oid, Type::TEXT.kind().clone(), namespace))
 }
 
 /// Execute a query that returns rows and build a Query response.
@@ -1042,7 +962,6 @@ fn binary_parameter_value(
     }
 }
 
-/// FIXME(pg-catalog): This hand-codes the input function (typinput in pg_type) of each declared parameter type, and differs from it: it reads numeric as a float. A call to the typinput function of the declared type replaces this.
 /// Convert raw parameter bytes to a turso Value based on the PostgreSQL type.
 /// Assumes text format encoding (UTF-8 string representations).
 fn pg_bytes_to_value(
@@ -1193,51 +1112,6 @@ fn binary_value_not_supported(pg_type: &Type) -> turso_core::LimboError {
         pg_type.name()
     );
     sqlstate_error(SQLSTATE_FEATURE_NOT_SUPPORTED, message, None)
-}
-
-/// FIXME(pg-catalog): This is a second hand-written map from type names to pg_type entries, besides `pg_type_oid` in postgres/frontend/catalog.rs, and the two disagree: this one sends numeric without a precision as float8 and timetz as time, where pg_type has numeric (1700) and timetz (1266). A lookup in a pg_type table replaces this.
-fn sqlite_type_to_pg_type(type_str: &str) -> Type {
-    let upper = type_str.to_uppercase();
-    match upper.as_str() {
-        "SMALLINT" | "INT2" => Type::INT2,
-        "INTEGER" | "INT" | "INT4" | "SERIAL" | "SMALLSERIAL" => Type::INT4,
-        "BIGINT" | "INT8" | "BIGSERIAL" => Type::INT8,
-        "FLOAT4" => Type::FLOAT4,
-        "REAL" | "FLOAT" | "FLOAT8" | "DOUBLE" | "DOUBLE PRECISION" | "NUMERIC" | "DECIMAL" => {
-            Type::FLOAT8
-        }
-        "CHAR" => Type::CHAR,
-        "TEXT" | "VARCHAR" | "CHARACTER VARYING" | "CHARACTER" => Type::TEXT,
-        "NAME" => Type::NAME,
-        "BLOB" | "BYTEA" => Type::BYTEA,
-        "BOOLEAN" | "BOOL" => Type::BOOL,
-        "REGCLASS" => Type::REGCLASS,
-        "REGTYPE" => Type::REGTYPE,
-        "INT2VECTOR" => Type::INT2_VECTOR,
-        "OIDVECTOR" => Type::OID_VECTOR,
-        "UUID" => Type::UUID,
-        "JSON" => Type::JSON,
-        "JSONB" => Type::JSONB,
-        "DATE" => Type::DATE,
-        "TIME" | "TIMETZ" => Type::TIME,
-        "TIMESTAMP" => Type::TIMESTAMP,
-        "TIMESTAMPTZ" => Type::TIMESTAMPTZ,
-        "INTERVAL" => Type::INTERVAL,
-        "INET" => Type::INET,
-        "CIDR" => Type::CIDR,
-        "MACADDR" => Type::MACADDR,
-        "MACADDR8" => Type::MACADDR8,
-        _ => {
-            // Handle parameterized types like varchar(50), numeric(10,2)
-            if upper.starts_with("VARCHAR") || upper.starts_with("CHAR") {
-                Type::VARCHAR
-            } else if upper.starts_with("NUMERIC") || upper.starts_with("DECIMAL") {
-                Type::NUMERIC
-            } else {
-                Type::TEXT
-            }
-        }
-    }
 }
 
 fn error_info(message: &str) -> ErrorInfo {
@@ -1798,29 +1672,28 @@ mod tests {
             }
         }
         // A value that the column's binary type cannot hold is refused.
-        for (sql, expected) in [
-            ("SELECT abs(i) * 100000000 FROM t", "22003"),
-            (
-                "SELECT sum(9007199254740993::int8)",
-                SQLSTATE_FEATURE_NOT_SUPPORTED,
-            ),
-            (
-                "SELECT 1 UNION ALL SELECT 12.5",
-                SQLSTATE_FEATURE_NOT_SUPPORTED,
-            ),
-        ] {
-            let mut stmt = conn.prepare(sql).unwrap();
-            let fields = Arc::new(build_field_info(&stmt, &Format::UnifiedBinary).unwrap());
-            let Err(error) = execute_query(&mut stmt, fields) else {
-                panic!("{sql}: no error");
-            };
-            assert_eq!(sqlstate(error), expected, "{sql}");
-        }
+        let mut stmt = conn.prepare("SELECT abs(i) * 100000000 FROM t").unwrap();
+        let fields = Arc::new(build_field_info(&stmt, &Format::UnifiedBinary).unwrap());
+        let Err(error) = execute_query(&mut stmt, fields) else {
+            panic!("expected integer overflow");
+        };
+        assert_eq!(sqlstate(error), "22003");
     }
 
     #[test]
     fn unsupported_binary_formats_are_refused() {
         let conn = memory_connection();
+        // Reject binary numeric before executing the statement.
+        for sql in [
+            "SELECT sum(9007199254740993::int8)",
+            "SELECT 1 UNION ALL SELECT 12.5",
+        ] {
+            let stmt = conn.prepare(sql).unwrap();
+            assert_eq!(resolve_pg_type_for_column(&stmt, 0), Type::NUMERIC);
+            let error = build_field_info(&stmt, &Format::UnifiedBinary).unwrap_err();
+            assert_eq!(sqlstate(error), SQLSTATE_FEATURE_NOT_SUPPORTED);
+        }
+
         let timestamptz = conn
             .prepare("SELECT CAST('2024-01-05 10:00+00' AS timestamptz)")
             .unwrap();
@@ -2714,26 +2587,71 @@ mod tests {
     }
 
     #[test]
-    fn test_sqlite_type_to_pg_type() {
-        assert_eq!(sqlite_type_to_pg_type("INTEGER"), Type::INT4);
-        assert_eq!(sqlite_type_to_pg_type("INT"), Type::INT4);
-        assert_eq!(sqlite_type_to_pg_type("INT4"), Type::INT4);
-        assert_eq!(sqlite_type_to_pg_type("SMALLINT"), Type::INT2);
-        assert_eq!(sqlite_type_to_pg_type("INT2"), Type::INT2);
-        assert_eq!(sqlite_type_to_pg_type("BIGINT"), Type::INT8);
-        assert_eq!(sqlite_type_to_pg_type("INT8"), Type::INT8);
-        assert_eq!(sqlite_type_to_pg_type("REAL"), Type::FLOAT8);
-        assert_eq!(sqlite_type_to_pg_type("TEXT"), Type::TEXT);
-        assert_eq!(sqlite_type_to_pg_type("BLOB"), Type::BYTEA);
-        assert_eq!(sqlite_type_to_pg_type("BOOLEAN"), Type::BOOL);
-        assert_eq!(sqlite_type_to_pg_type("TIMESTAMP"), Type::TIMESTAMP);
-        assert_eq!(sqlite_type_to_pg_type("TIMESTAMPTZ"), Type::TIMESTAMPTZ);
-        assert_eq!(sqlite_type_to_pg_type("DATE"), Type::DATE);
-        assert_eq!(sqlite_type_to_pg_type("JSON"), Type::JSON);
-        assert_eq!(sqlite_type_to_pg_type("JSONB"), Type::JSONB);
-        assert_eq!(sqlite_type_to_pg_type("UUID"), Type::UUID);
-        // Unknown types map to TEXT
-        assert_eq!(sqlite_type_to_pg_type("UNKNOWN"), Type::TEXT);
+    fn result_columns_keep_enum_and_array_oids_and_unwrap_domains() {
+        let (mut client, _conn) = copy_test_client();
+        for sql in [
+            "CREATE TYPE mood AS ENUM ('ok')",
+            "CREATE DOMAIN rating AS smallint",
+            "CREATE TABLE reviews (a mood, b mood[], c rating)",
+        ] {
+            assert!(
+                matches!(
+                    client.simple_query(sql).unwrap()[0],
+                    BackendEvent::CommandComplete(_)
+                ),
+                "{sql}"
+            );
+        }
+        let catalog = client
+            .simple_query("SELECT oid, typarray FROM pg_type WHERE typname = 'mood'")
+            .unwrap();
+        let rows = data_rows(&catalog);
+        let oid = |i: usize| rows[0][i].as_ref().unwrap().parse::<u32>().unwrap();
+        let results = client.simple_query("SELECT * FROM reviews").unwrap();
+        let BackendEvent::RowDescription(columns) = &results[0] else {
+            panic!("{results:?}");
+        };
+        assert_eq!(
+            columns.iter().map(|c| c.type_oid).collect::<Vec<_>>(),
+            [oid(0), oid(1), Type::INT2.oid()]
+        );
+    }
+
+    #[test]
+    fn result_columns_use_catalog_oids() {
+        let (mut client, _conn) = copy_test_client();
+        client.simple_query("CREATE TABLE wire_types (a regproc, b oid, c varchar, d regproc[], e int, f smallint, g bigint, h real, i text, j bytea, k boolean, l timestamp, m timestamptz, n date, o json, p jsonb, q uuid)").unwrap();
+        let events = client.simple_query("SELECT * FROM wire_types").unwrap();
+        let types = [
+            Type::REGPROC,
+            Type::OID,
+            Type::VARCHAR,
+            Type::REGPROC_ARRAY,
+            Type::INT4,
+            Type::INT2,
+            Type::INT8,
+            Type::FLOAT4,
+            Type::TEXT,
+            Type::BYTEA,
+            Type::BOOL,
+            Type::TIMESTAMP,
+            Type::TIMESTAMPTZ,
+            Type::DATE,
+            Type::JSON,
+            Type::JSONB,
+            Type::UUID,
+        ];
+        let columns = events
+            .iter()
+            .find_map(|event| match event {
+                BackendEvent::RowDescription(columns) => Some(columns),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(
+            columns.iter().map(|c| c.type_oid).collect::<Vec<_>>(),
+            types.map(|ty| ty.oid())
+        );
     }
 
     #[test]
@@ -2760,11 +2678,8 @@ mod tests {
         assert!(matches!(val, Value::Text(_)));
     }
 
-    /// Known gap: PostgreSQL 18 describes `1.5::numeric` as numeric (oid
-    /// 1700). tursopg describes it as float8, so a client decodes the value
-    /// with the wrong type.
     #[test]
-    fn numeric_result_column_oid_is_a_known_gap() {
+    fn numeric_result_column_oid() {
         let (mut client, _conn) = copy_test_client();
         let events = client.simple_query("SELECT 5::int2, 1.5::numeric").unwrap();
         let oids: Vec<u32> = events
@@ -2777,6 +2692,6 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("{events:?}"));
         // PostgreSQL 18 sends [21, 1700].
-        assert_eq!(oids, [Type::INT2.oid(), Type::FLOAT8.oid()]);
+        assert_eq!(oids, [Type::INT2.oid(), Type::NUMERIC.oid()]);
     }
 }
