@@ -38,7 +38,7 @@ use crate::translate::trigger_exec::{
     has_triggers_including_temp, TriggerContext, UpdatedColumns,
 };
 use crate::translate::update::{bind_set_expr, rowid_name_column_index, split_update_set_values};
-use crate::vdbe::insn::{to_u32, CmpInsFlags, ConstraintInfo};
+use crate::vdbe::insn::{to_u32, CmpInsFlags, ConstraintInfo, HaltErrorInfo};
 use crate::Connection;
 use crate::{
     bail_error, bail_parse_error,
@@ -522,7 +522,7 @@ pub(super) fn emit_upsert(
             target_pc: row_not_written,
         });
         program.emit_insn(Insn::Halt {
-            constraint_info: None,
+            error_info: Some(Box::new(HaltErrorInfo::CardinalityViolation)),
             err_code: SQLITE_ERROR,
             description: "ON CONFLICT DO UPDATE command cannot affect row a second time"
                 .to_string(),
@@ -1115,7 +1115,7 @@ pub(super) fn emit_upsert(
             target_pc: ok,
         });
         program.emit_insn(Insn::Halt {
-            constraint_info: None,
+            error_info: None,
             err_code: SQLITE_CONSTRAINT_PRIMARYKEY,
             description: format!(
                 "{}.{}",
@@ -1272,7 +1272,7 @@ pub(super) fn emit_upsert(
                 emit_constraint_values_output(program, resolver, &bt, &mut constraint_info)?;
                 let err_code = constraint_info.kind.sqlite_extended_result_code();
                 program.emit_insn(Insn::Halt {
-                    constraint_info: Some(Box::new(constraint_info)),
+                    error_info: HaltErrorInfo::constraint(constraint_info),
                     err_code,
                     description,
                     on_error: constraint_on_error,
@@ -1731,7 +1731,7 @@ fn emit_set_value_notnull_check(
 ) {
     if column.notnull() && (!column.is_rowid_alias() || !key_may_be_generated) {
         program.emit_insn(Insn::HaltIfNull {
-            constraint_info: None,
+            error_info: None,
             target_reg: set_value_reg,
             err_code: SQLITE_CONSTRAINT_NOTNULL,
             description: table.name().to_string() + "." + column.name.as_str(),
@@ -1781,7 +1781,7 @@ fn emit_generated_column_notnull_checks(
             continue;
         }
         program.emit_insn(Insn::HaltIfNull {
-            constraint_info: None,
+            error_info: None,
             target_reg: layout.to_register(new_start, idx),
             err_code: SQLITE_CONSTRAINT_NOTNULL,
             description: format!("{}.{}", ctx.table.name.as_str(), column.name.as_str()),

@@ -45,7 +45,7 @@ use crate::vdbe::{
     builder::{
         CursorKey, CursorType, DmlColumnContext, DmlRowForm, ProgramBuilder, SelfTableContext,
     },
-    insn::{to_u32, CmpInsFlags, ConstraintInfo, InsertFlags, Insn},
+    insn::{to_u32, CmpInsFlags, ConstraintInfo, HaltErrorInfo, InsertFlags, Insn},
     BranchOffset, CursorID,
 };
 use crate::{
@@ -2409,7 +2409,7 @@ fn emit_check_constraint_bytecode(
                     emit_constraint_values_output(program, resolver, &table, &mut constraint_info)?;
                 }
                 program.emit_insn(Insn::Halt {
-                    constraint_info: Some(Box::new(constraint_info)),
+                    error_info: HaltErrorInfo::constraint(constraint_info),
                     err_code: SQLITE_CONSTRAINT_CHECK,
                     description: constraint_name.to_string(),
                     on_error: halt_on_error,

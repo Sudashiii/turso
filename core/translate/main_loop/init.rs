@@ -701,7 +701,7 @@ fn emit_percentile_fraction_check(
     });
     program.preassign_label_to_next_insn(bad);
     program.emit_insn(Insn::Halt {
-        constraint_info: None,
+        error_info: None,
         err_code: crate::error::SQLITE_ERROR,
         description: "percentile value is not between 0 and 1".to_string(),
         on_error: None,

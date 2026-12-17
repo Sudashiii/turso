@@ -57,7 +57,7 @@ use crate::{
         affinity::Affinity,
         builder::{CursorKey, DmlColumnContext, DmlRowForm},
         insn::{
-            to_u32, CmpInsFlags, ConstraintInfo, IdxInsertFlags, InsertFlags, Insn,
+            to_u32, CmpInsFlags, ConstraintInfo, HaltErrorInfo, IdxInsertFlags, InsertFlags, Insn,
             RegisterOrLiteral,
         },
         BranchOffset,
@@ -701,7 +701,7 @@ fn emit_notnull_constraint_check(
         // violation and SQLite aborts.
         let col_name = table_column.name.clone();
         program.emit_insn(Insn::HaltIfNull {
-            constraint_info: Some(Box::new(ConstraintInfo::not_null(table_name, col_name))),
+            error_info: HaltErrorInfo::constraint(ConstraintInfo::not_null(table_name, col_name)),
             target_reg,
             err_code: SQLITE_CONSTRAINT_NOTNULL,
             description: description(),
@@ -2947,7 +2947,7 @@ fn emit_rowid_conflict_halt(
         table_name.to_string() + ".rowid"
     };
     program.emit_insn(Insn::Halt {
-        constraint_info: Some(Box::new(ConstraintInfo::primary_key(
+        error_info: HaltErrorInfo::constraint(ConstraintInfo::primary_key(
             table_name,
             target_table
                 .table
@@ -2960,7 +2960,7 @@ fn emit_rowid_conflict_halt(
                 |idx| target_table.table.columns()[idx].name.clone(),
             )],
             vec![target_reg],
-        ))),
+        )),
         err_code: SQLITE_CONSTRAINT_PRIMARYKEY,
         description: raw_desc,
         on_error: program.constraint_halt_on_error(on_conflict),
@@ -2986,7 +2986,7 @@ fn emit_unique_conflict_halt(
     emit_constraint_values_output(program, resolver, btree_table, &mut constraint_info)?;
     let err_code = constraint_info.kind.sqlite_extended_result_code();
     program.emit_insn(Insn::Halt {
-        constraint_info: Some(Box::new(constraint_info)),
+        error_info: HaltErrorInfo::constraint(constraint_info),
         err_code,
         description: format_unique_violation_desc(btree_table, index),
         on_error: program.constraint_halt_on_error(on_conflict),

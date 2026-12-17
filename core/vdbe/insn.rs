@@ -519,6 +519,26 @@ pub enum ClearBtreeCount {
     ChangesAndRowsWritten,
 }
 
+/// What a halt knows about its error besides the error code. EXPLAIN does not
+/// show it.
+#[derive(Debug, Clone)]
+#[expect(clippy::large_enum_variant, reason = "Insn always holds it in a box")]
+pub enum HaltErrorInfo {
+    /// The constraint that a SQLITE_CONSTRAINT error reports.
+    Constraint(ConstraintInfo),
+    /// The kinds below belong to SQLITE_ERROR. Each one raises the
+    /// [crate::LimboError] variant of the same name.
+    CardinalityViolation,
+    ColumnContainsNulls,
+    InvalidParameterValue,
+}
+
+impl HaltErrorInfo {
+    pub(crate) fn constraint(info: ConstraintInfo) -> Option<Box<Self>> {
+        Some(Box::new(Self::Constraint(info)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConstraintInfo {
     pub kind: crate::ConstraintKind,
@@ -1288,7 +1308,7 @@ pub enum Insn {
 
     /// Halt the program.
     Halt {
-        constraint_info: Option<Box<ConstraintInfo>>,
+        error_info: Option<Box<HaltErrorInfo>>,
         err_code: usize,
         description: String,
         /// Override the program's resolve_type for error handling.
@@ -1300,7 +1320,7 @@ pub enum Insn {
 
     /// Halt the program if P3 is null.
     HaltIfNull {
-        constraint_info: Option<Box<ConstraintInfo>>,
+        error_info: Option<Box<HaltErrorInfo>>,
         target_reg: usize,   // P3
         description: String, // p4
         err_code: usize,     // p1
