@@ -31,18 +31,18 @@ use turso_core::{
 };
 use turso_core::{AnalyzedExpression, Dependent, DependentObject};
 use turso_ext::{ConstraintInfo, IndexInfo, OrderByInfo, ResultCode, VTabKind};
-use turso_pg_catalog::{
-    CatalogTable, PgAttrdef, PgClass, PgDatabase, PgDescription, PgEnum, PgIndex, PgInitPrivs,
-    PgNamespace, PgPolicy, PgSequence, PgType,
-};
-use turso_pg_parser::quote_identifier;
-use turso_pg_parser::role_keyword::RoleKeyword;
 use turso_pg_catalog::errcodes::{
     ERRCODE_AMBIGUOUS_COLUMN, ERRCODE_FEATURE_NOT_SUPPORTED, ERRCODE_GROUPING_ERROR,
     ERRCODE_INSUFFICIENT_PRIVILEGE, ERRCODE_INTERNAL_ERROR, ERRCODE_INVALID_COLUMN_REFERENCE,
     ERRCODE_INVALID_FOREIGN_KEY, ERRCODE_UNDEFINED_COLUMN, ERRCODE_UNDEFINED_OBJECT,
     ERRCODE_UNDEFINED_TABLE, ERRCODE_WRONG_OBJECT_TYPE,
 };
+use turso_pg_catalog::{
+    CatalogTable, PgAttrdef, PgClass, PgDatabase, PgDescription, PgEnum, PgIndex, PgInitPrivs,
+    PgNamespace, PgPolicy, PgSequence, PgType,
+};
+use turso_pg_parser::quote_identifier;
+use turso_pg_parser::role_keyword::RoleKeyword;
 
 use crate::error::{not_supported, sql_parse_error, sqlstate_error};
 use crate::ruleutils::{print_stored_expression, PrintMode};
