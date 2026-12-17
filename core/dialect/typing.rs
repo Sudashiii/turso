@@ -6,6 +6,13 @@ use crate::{ast, Result};
 /// Resolve a stored type name when the engine has no typed expression.
 pub trait TypeCatalog: std::fmt::Debug + Send + Sync {
     fn type_id(&self, name: &str) -> Option<ast::TypeId>;
+
+    /// Bind the catalog procedures to this version of the enum labels.
+    fn enum_io(
+        &self,
+        id: ast::TypeId,
+        values: crate::sync::Arc<[crate::types::EnumValue]>,
+    ) -> (crate::ExternalFunc, crate::types::TextOutput);
 }
 
 /// How a dialect types expressions with its own types.

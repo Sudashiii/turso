@@ -7,6 +7,7 @@ mod byte_char;
 mod bytea;
 mod bytea_functions;
 mod datetime;
+pub(crate) mod enums;
 mod float;
 mod float_operators;
 mod format_parser;

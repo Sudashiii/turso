@@ -2929,7 +2929,7 @@ pub(crate) fn validate_pg_input(
     type_name: &str,
 ) -> Result<Option<InputError>> {
     let ty = lookup_type_name(conn, type_name)?;
-    // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal.
+    // FIXME(pg-catalog): The text of an array, of a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal.
     let oid = ty.element_oid;
     let builtin = turso_pg_catalog::PgType::by_oid(oid as u32);
     let implementation = builtin.and_then(crate::pg_type::implementation);
@@ -2953,6 +2953,21 @@ pub(crate) fn validate_pg_input(
     };
     if ty.array_dimensions > 0 {
         return Err(not_supported());
+    }
+    if builtin.is_none() {
+        let schema = conn.current_schema();
+        if let Some(ty) = schema
+            .type_registry()
+            .by_id(turso_core::ast::TypeId(oid as u32))
+        {
+            if let Some(labels) = ty.enum_values() {
+                return Ok(input_error_of(crate::pg_type::enums::enum_input(
+                    ty.display_name(),
+                    labels,
+                    &Value::build_text(input.to_owned()),
+                )));
+            }
+        }
     }
     let (target, codec) = implementation.ok_or_else(not_supported)?;
     let value = codec.input(Some(conn), input);

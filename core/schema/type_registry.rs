@@ -32,7 +32,17 @@ impl TypeRegistry {
     }
 
     pub(super) fn insert_descriptor(&mut self, id: TypeId, mut ty: Arc<TypeDef>) {
-        Arc::make_mut(&mut ty).catalog_id = Some(id);
+        let def = Arc::make_mut(&mut ty);
+        def.catalog_id = Some(id);
+        if let super::TypeDefKind::Enum { values, .. } = &def.kind {
+            let catalog = self
+                .catalog
+                .as_ref()
+                .expect("an enum ID belongs to a catalog");
+            let (input, output) = catalog.enum_io(id, Arc::clone(values));
+            def.input = Some(super::TypeInput::Bound(Arc::new(input)));
+            def.output = Some(output);
+        }
         let key = ty.registry_key();
         if let Some((old_key, old)) = self.descriptors.get(&id.0) {
             // ALTER TYPE and domain resolution replace the descriptor in place.

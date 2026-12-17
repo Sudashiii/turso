@@ -43,3 +43,16 @@ expect {
     t
     t
 }
+
+test enum-input-checks-current-labels {
+    CREATE TYPE mood AS ENUM ('ok', '1');
+    SELECT pg_input_is_valid('ok', 'mood'), pg_input_is_valid('OK', 'mood'), pg_input_is_valid('1', 'mood');
+    SELECT message, sql_error_code FROM pg_input_error_info('OK', 'mood');
+    ALTER TYPE mood RENAME VALUE 'ok' TO 'OK';
+    SELECT pg_input_is_valid('ok', 'mood'), pg_input_is_valid('OK', 'mood');
+}
+expect {
+    t|f|t
+    invalid input value for enum mood: "OK"|22P02
+    f|t
+}

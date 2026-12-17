@@ -265,6 +265,13 @@ pub struct UnionDef {
     pub tag_names: Arc<[String]>,
 }
 
+/// Enum input binds the labels of the schema that owns the statement.
+#[derive(Debug, Clone)]
+pub(crate) enum TypeInput {
+    Catalog(ast::FunctionId),
+    Bound(Arc<crate::ExternalFunc>),
+}
+
 /// The data that each kind of type needs for execution.
 #[derive(Debug, Clone)]
 pub enum TypeDefKind {
@@ -279,7 +286,6 @@ pub enum TypeDefKind {
     },
     Enum {
         params: std::vec::Vec<ast::TypeParam>,
-        encode: Conversion,
         values: Arc<[crate::types::EnumValue]>,
         identity: u64,
     },
@@ -476,7 +482,7 @@ pub struct TypeDef {
     /// Whether the base type alone loses the meaning of a stored value.
     pub(crate) distinct_storage: bool,
     /// The function that reads untyped text as a value of this type.
-    pub(crate) input: Option<crate::ast::FunctionId>,
+    pub(crate) input: Option<TypeInput>,
     /// OUTPUT of the type (see `Type::output`). None for a domain, a user
     /// type and a STRUCT or UNION.
     pub output: Option<crate::types::TextOutput>,
@@ -562,7 +568,6 @@ impl TypeDef {
     pub fn encode(&self) -> Option<&Conversion> {
         match &self.kind {
             TypeDefKind::Builtin { encode, .. } => encode.as_ref(),
-            TypeDefKind::Enum { encode, .. } => Some(encode),
             _ => None,
         }
     }
@@ -577,7 +582,7 @@ impl TypeDef {
 
     /// Whether storing a value of this type may change it.
     pub fn has_encode_or_coerce(&self) -> bool {
-        self.encode().is_some() || self.coerce().is_some()
+        self.enum_values().is_some() || self.encode().is_some() || self.coerce().is_some()
     }
 
     /// What a CAST to the type does to its value before the type stores it.
@@ -781,7 +786,6 @@ impl TypeDef {
         sql: String,
     ) -> crate::Result<Self> {
         let mut order = crate::types::Order::Unordered;
-        let mut output = None;
         let kind = match body {
             ast::CreateTypeBody::Enum { labels, identity } => {
                 let values = crate::types::resolve_enum_values(labels)?;
@@ -790,15 +794,11 @@ impl TypeDef {
                 order =
                     crate::types::Order::Own(enum_ranks.order(identity, &values, rank_source)?);
                 let values: Arc<[_]> = values.into();
-                output = Some(crate::types::enum_output(Arc::clone(&values)));
-                let display_name = type_key::display_name_of_key(&crate::util::dequote(type_name));
-                let encode = crate::types::enum_encode(&display_name, &values);
                 TypeDefKind::Enum {
                     params: std::vec![ast::TypeParam {
                         name: "value".to_string(),
                         ty: Some("any".to_string())
                     }],
-                    encode: Conversion::Expr(Box::new(encode)),
                     values,
                     identity,
                 }
@@ -855,9 +855,9 @@ impl TypeDef {
             is_type_of_conditions: false,
             is_pseudo: false,
             casts_to_numbers_and_booleans: false,
-            distinct_storage: false,
+            distinct_storage: matches!(kind, TypeDefKind::Enum { .. }),
             input: None,
-            output,
+            output: None,
             subscript: None,
             params_optional: false,
             array_element: None,
@@ -1458,7 +1458,7 @@ impl SchemaBuilder {
         input: Option<ast::FunctionId>,
     ) -> crate::Result<Self> {
         let mut type_def = TypeDef::builtin(ty)?;
-        type_def.input = input;
+        type_def.input = input.map(TypeInput::Catalog);
         self.check_condition_type(&type_def)?;
         self.schema
             .type_registry

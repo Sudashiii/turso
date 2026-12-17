@@ -222,13 +222,6 @@ impl From<&LimboError> for ErrorReport {
             report.detail = Some(refusal.dependents.join("\n"));
             report.hint = Some(DROP_CASCADE_HINT.into());
         }
-        if let LimboError::InvalidEnumLabel(invalid) = error {
-            report.message = format!(
-                "invalid input value for enum {}: \"{}\"",
-                turso_pg_parser::quote_identifier(&invalid.type_name),
-                invalid.label
-            );
-        }
         if let LimboError::PermissionDenied(denial) = error {
             report.message = permission_denied_message(denial);
             report.detail = permission_denied_detail(denial);
@@ -445,9 +438,7 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
         LimboError::SqlError(msg) => sql_error_sqlstate(msg),
         LimboError::PlanningError(_) => SQLSTATE_SYNTAX_OR_ACCESS_VIOLATION,
         LimboError::DivisionByZero => SQLSTATE_DIVISION_BY_ZERO,
-        LimboError::InvalidTextRepresentation(_) | LimboError::InvalidEnumLabel(_) => {
-            SQLSTATE_INVALID_TEXT_REPRESENTATION
-        }
+        LimboError::InvalidTextRepresentation(_) => SQLSTATE_INVALID_TEXT_REPRESENTATION,
         LimboError::IntegerOverflow | LimboError::NumberOutOfRange(_) => {
             SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE
         }

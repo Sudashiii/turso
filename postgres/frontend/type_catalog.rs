@@ -33,6 +33,14 @@ impl turso_core::dialect::TypeCatalog for TypeCatalog {
         }
         crate::typing_hook::declared_type(name).map(|ty| ty.id)
     }
+
+    fn enum_io(
+        &self,
+        id: turso_core::ast::TypeId,
+        values: Arc<[turso_core::types::EnumValue]>,
+    ) -> (turso_core::ExternalFunc, turso_core::types::TextOutput) {
+        crate::pg_type::enums::bind(&self.rows[&id.0].as_ref(), values)
+    }
 }
 
 pub(crate) fn by_oid(schema: &Schema, oid: i64) -> Option<PgType<&str>> {
@@ -131,6 +139,12 @@ impl TypeCatalog {
 
     fn insert(&mut self, values: &[Value]) -> Result<()> {
         let row = decode(values)?;
+        if row.typtype == 'e' && crate::pg_type::enums::procedures(&row.as_ref()).is_none() {
+            return Err(LimboError::Corrupt(format!(
+                "invalid enum procedures for type {}",
+                row.oid
+            )));
+        }
         if i64::from(row.oid) < crate::classes::FIRST_NORMAL_OBJECT_ID
             || self.names.insert(key(&row.as_ref()), row.oid).is_some()
             || self.rows.insert(row.oid, row).is_some()

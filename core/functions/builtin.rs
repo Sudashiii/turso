@@ -386,7 +386,6 @@ pub(crate) fn resolve_builtin_function_name(
         // Built-in type support functions
         "boolean_to_int" => Ok(Some(Func::Scalar(ScalarFunc::BooleanToInt))),
         "int_to_boolean" => Ok(Some(Func::Scalar(ScalarFunc::IntToBoolean))),
-        "enum_invalid_label" => Ok(Some(Func::Scalar(ScalarFunc::EnumInvalidLabel))),
         "numeric_fit" => Ok(Some(Func::Scalar(ScalarFunc::NumericFit))),
         // Array construction / element access (desugared from syntax)
         "array" => Ok(Some(Func::Scalar(ScalarFunc::Array))),
@@ -1054,15 +1053,6 @@ pub fn call_builtin_scalar(
                 Value::Numeric(Numeric::Integer(0)) => Value::build_text("false".to_string()),
                 _ => Value::build_text("true".to_string()),
             })
-        }
-        ScalarFunc::EnumInvalidLabel => {
-            check_arg_count(args, 2)?;
-            Err(LimboError::InvalidEnumLabel(Box::new(
-                crate::error::InvalidEnumLabel {
-                    type_name: args[1].get_value().to_string(),
-                    label: args[0].get_value().to_string(),
-                },
-            )))
         }
         ScalarFunc::NumericFit => {
             check_arg_count(args, 3)?;

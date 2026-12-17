@@ -1092,7 +1092,6 @@ pub enum ScalarFunc {
     // Built-in type support functions
     BooleanToInt,
     IntToBoolean,
-    EnumInvalidLabel,
     // Numeric type functions
     NumericFit,
     // Array construction / element access (desugared from ARRAY[…] and expr[n] syntax)
@@ -1218,10 +1217,7 @@ impl Deterministic for ScalarFunc {
             | ScalarFunc::Rpad => true,
             #[cfg(feature = "test_helper")]
             ScalarFunc::TestNondetCounter => false,
-            ScalarFunc::BooleanToInt
-            | ScalarFunc::IntToBoolean
-            | ScalarFunc::EnumInvalidLabel
-            | ScalarFunc::NumericFit => true,
+            ScalarFunc::BooleanToInt | ScalarFunc::IntToBoolean | ScalarFunc::NumericFit => true,
             ScalarFunc::Array
             | ScalarFunc::ArrayElement
             | ScalarFunc::ArraySetElement
@@ -1352,7 +1348,6 @@ impl ScalarFunc {
             | Self::Repeat
             | Self::Lpad
             | Self::Rpad
-            | Self::EnumInvalidLabel
             | Self::IntToBoolean
             | Self::ArrayToString
             | Self::TestUintEncode
@@ -1470,7 +1465,6 @@ impl ScalarFunc {
             | Self::Rpad
             | Self::BooleanToInt
             | Self::IntToBoolean
-            | Self::EnumInvalidLabel
             | Self::NumericFit
             | Self::ArrayElement
             | Self::ArrayLength
@@ -1596,7 +1590,6 @@ impl Display for ScalarFunc {
             Self::Rpad => "rpad",
             Self::BooleanToInt => "boolean_to_int",
             Self::IntToBoolean => "int_to_boolean",
-            Self::EnumInvalidLabel => "enum_invalid_label",
             Self::NumericFit => "numeric_fit",
             Self::Array => "array",
             Self::ArrayElement => "array_element",
@@ -1761,7 +1754,6 @@ impl ScalarFunc {
             Self::TestUintEncode | Self::StringReverse => &[1],
             // Built-in type functions
             Self::BooleanToInt | Self::IntToBoolean => &[1],
-            Self::EnumInvalidLabel => &[2],
             Self::NumericFit => &[3],
             // Array construction / element access
             Self::Array => &[-1], // variable arity

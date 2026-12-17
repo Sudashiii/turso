@@ -2021,7 +2021,6 @@ fn translate_function_call_expr(
                 | ScalarFunc::Rpad
                 | ScalarFunc::BooleanToInt
                 | ScalarFunc::IntToBoolean
-                | ScalarFunc::EnumInvalidLabel
                 | ScalarFunc::NumericFit
                 | ScalarFunc::ArrayLength
                 | ScalarFunc::ArrayLower

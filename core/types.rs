@@ -41,7 +41,6 @@ pub use custom_type::{Conversion, ConversionFn, Order, Subscript, TextOutput, Te
 pub use enum_type::{
     alter_enum_values, enum_identity_of, resolve_enum_values, AlteredEnum, EnumValue, NewLabelId,
 };
-pub(crate) use enum_type::{enum_encode, enum_output};
 
 /// SQLite by default uses 2000 as maximum numbers in a row.
 /// It controlld by the constant called SQLITE_MAX_COLUMN

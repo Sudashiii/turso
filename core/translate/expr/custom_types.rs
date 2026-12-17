@@ -1,6 +1,6 @@
 use super::*;
 use crate::dialect::{CastSource, TypeIdentity, TypeRef};
-use crate::schema::{ResolvedType, TypeDefKind};
+use crate::schema::{ResolvedType, TypeDefKind, TypeInput};
 use crate::types::{Conversion, StorageClass, StrictType};
 
 /// FIXME(pg-catalog): This types literals by the rules of SQLite: TRUE and FALSE are integer and 1.5 is real, where PostgreSQL types them boolean and numeric. The type decides whether an operator of a custom type encodes the literal to that type. A typed expression tree that gives literals the types of the dialect replaces this.
@@ -553,7 +553,7 @@ pub(crate) fn emit_untyped_operand_store(
     reg: usize,
     resolver: &Resolver,
 ) -> Result<()> {
-    if let Some(input) = resolved.chain.iter().find_map(|ty| ty.input) {
+    if let Some(input) = resolved.chain.iter().find_map(|ty| ty.input.as_ref()) {
         return emit_text_input(program, input, reg, resolver);
     }
     emit_store_value(program, resolved, reg, Coerce::Skip, resolver)
@@ -562,11 +562,14 @@ pub(crate) fn emit_untyped_operand_store(
 /// The scalar call reads the argument before it writes the result to the same register.
 fn emit_text_input(
     program: &mut ProgramBuilder,
-    input: ast::FunctionId,
+    input: &TypeInput,
     reg: usize,
     resolver: &Resolver,
 ) -> Result<()> {
-    let func = resolver.resolve_function_id(input, 1)?;
+    let func = match input {
+        TypeInput::Catalog(id) => resolver.resolve_function_id(*id, 1)?,
+        TypeInput::Bound(func) => crate::Func::External(Arc::clone(func)),
+    };
     emit_function_call(program, FuncCtx::new(func, 1), &[reg], reg)
 }
 
@@ -851,7 +854,7 @@ pub(crate) fn emit_store_value(
             .chain
             .iter()
             .filter(|ty| ty.distinct_storage)
-            .find_map(|ty| ty.input)
+            .find_map(|ty| ty.input.as_ref())
         {
             emit_text_input(program, input, reg, resolver)?;
         }
@@ -961,7 +964,7 @@ pub(crate) fn emit_encode_for_comparison(
     resolver: &Resolver,
 ) -> Result<()> {
     for type_def in chain {
-        if let Some(input) = type_def.input {
+        if let Some(input) = &type_def.input {
             emit_text_input(program, input, reg, resolver)?;
         } else if let Some(encode) = type_def.encode() {
             emit_conversion(program, type_def, "ENCODE", encode, reg, resolver)?;
