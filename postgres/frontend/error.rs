@@ -454,10 +454,14 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
         LimboError::UndefinedDatabase { .. } | LimboError::NoSchemaToCreateIn => {
             SQLSTATE_INVALID_SCHEMA_NAME
         }
+        LimboError::AmbiguousColumn(_) => SQLSTATE_AMBIGUOUS_COLUMN,
         LimboError::DuplicateTable(_) => SQLSTATE_DUPLICATE_TABLE,
         LimboError::DuplicateColumn(_) => SQLSTATE_DUPLICATE_COLUMN,
         LimboError::DuplicateSchema(_) => SQLSTATE_DUPLICATE_SCHEMA,
         LimboError::DuplicateObject(_) => SQLSTATE_DUPLICATE_OBJECT,
+        LimboError::MisusedAggregate(_) => SQLSTATE_GROUPING_ERROR,
+        LimboError::MisusedWindowFunction(_) => SQLSTATE_WINDOWING_ERROR,
+        LimboError::InvalidColumnReference(_) => SQLSTATE_INVALID_COLUMN_REFERENCE,
         LimboError::UndefinedCast(_) => SQLSTATE_CANNOT_COERCE,
         LimboError::SqlError(msg) => sql_error_sqlstate(msg),
         LimboError::PlanningError(_) => SQLSTATE_SYNTAX_OR_ACCESS_VIOLATION,
@@ -565,22 +569,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         // which ones. PostgreSQL itself reports 42883 for some of these, so this
         // code differs from 42883 only where PostgreSQL also refuses.
         SQLSTATE_FEATURE_NOT_SUPPORTED
-    } else if msg.starts_with("ambiguous column name") || msg.ends_with("\" is ambiguous") {
-        SQLSTATE_AMBIGUOUS_COLUMN
-    } else if msg.starts_with("misuse of aggregate")
-        || msg.starts_with("aggregate functions are not allowed")
-    {
-        SQLSTATE_GROUPING_ERROR
-    } else if msg.starts_with("misuse of window function")
-        || msg.starts_with("window functions are not allowed")
-    {
-        SQLSTATE_WINDOWING_ERROR
-    } else if msg.starts_with("invalid reference to FROM-clause entry")
-        || msg == "SELECT DISTINCT ON expressions must match initial ORDER BY expressions"
-        || msg == "for SELECT DISTINCT, ORDER BY expressions must appear in select list"
-        || msg.contains(" term out of range - should be between ")
-    {
-        SQLSTATE_INVALID_COLUMN_REFERENCE
     } else if msg == "malformed JSON" {
         SQLSTATE_INVALID_TEXT_REPRESENTATION
     } else if msg.starts_with('"')
@@ -809,23 +797,6 @@ mod tests {
     fn parse_errors_classify_by_message() {
         for (msg, code) in [
             (
-                "SELECT DISTINCT ON expressions must match initial ORDER BY expressions",
-                SQLSTATE_INVALID_COLUMN_REFERENCE,
-            ),
-            (
-                "for SELECT DISTINCT, ORDER BY expressions must appear in select list",
-                SQLSTATE_INVALID_COLUMN_REFERENCE,
-            ),
-            (
-                "1st DISTINCT ON term out of range - should be between 1 and 2",
-                SQLSTATE_INVALID_COLUMN_REFERENCE,
-            ),
-            (
-                "1st ORDER BY term out of range - should be between 1 and 2",
-                SQLSTATE_INVALID_COLUMN_REFERENCE,
-            ),
-            ("ORDER BY \"a\" is ambiguous", SQLSTATE_AMBIGUOUS_COLUMN),
-            (
                 "SELECT DISTINCT ON with a volatile function in the select list is not supported",
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
             ),
@@ -847,10 +818,6 @@ mod tests {
             (
                 "cannot change ownership of identity sequence",
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
-            ),
-            (
-                "window functions are not allowed in policy expressions",
-                SQLSTATE_WINDOWING_ERROR,
             ),
             (
                 "subqueries in policies are not supported",
