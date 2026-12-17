@@ -868,7 +868,7 @@ pub fn translate_reindex(
         return Ok(());
     }
     if connection.get_query_only() {
-        bail_parse_error!("Cannot execute write statement in query_only mode");
+        return Err(LimboError::QueryOnly("write statement"));
     }
 
     let mut write_databases = Vec::new();
