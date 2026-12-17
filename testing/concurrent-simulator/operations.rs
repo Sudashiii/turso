@@ -169,6 +169,10 @@ pub enum Operation {
     /// A write to `scan_sim` with `RETURNING id`. A statement writes a row at most once,
     /// so an ID must not come back twice.
     WriteScanSim { sql: String },
+    /// Return the child rows of the foreign key tables whose parent row does not exist, with
+    /// `PRAGMA foreign_key_check` if `pragma` is true, and otherwise with a query that looks up
+    /// each parent key. The result must be empty.
+    CheckForeignKeys { pragma: bool },
 }
 pub type OpResult = Result<Vec<Vec<Value>>, LimboError>;
 /// Context passed to Operation::start_op and Operation::finish_op.
@@ -370,6 +374,24 @@ impl Operation {
                 )
             }
             Operation::WriteScanSim { sql } => sql.clone(),
+            Operation::CheckForeignKeys { pragma: true } => "PRAGMA foreign_key_check".to_string(),
+            Operation::CheckForeignKeys { pragma: false } => {
+                let parent = crate::workloads::FK_SIM_PARENT;
+                [
+                    crate::workloads::FK_SIM_CASCADE_CHILD,
+                    crate::workloads::FK_SIM_SET_NULL_CHILD,
+                ]
+                .map(|child| {
+                    format!(
+                        "SELECT '{child}', c.id, c.parent_id, c.parent_code FROM {child} AS c \
+                         WHERE (c.parent_id IS NOT NULL AND NOT EXISTS \
+                           (SELECT 1 FROM {parent} AS p WHERE p.id = c.parent_id)) \
+                         OR (c.parent_code IS NOT NULL AND NOT EXISTS \
+                           (SELECT 1 FROM {parent} AS p WHERE p.code = c.parent_code))"
+                    )
+                })
+                .join(" UNION ALL ")
+            }
         }
     }
 
@@ -396,6 +418,10 @@ impl Operation {
         rng: &mut ChaCha8Rng,
         result: &OpResult,
     ) {
+        // Count the statements and commits that a row lock made fail.
+        if let Err(LimboError::RowLockConflict) = result {
+            stats.row_lock_conflicts += 1;
+        }
         // Only apply state changes on success
         if result.is_err() {
             return;
@@ -508,6 +534,9 @@ impl Operation {
             Operation::CompareScans { .. } => {
                 stats.scan_checks += 1;
             }
+            Operation::CheckForeignKeys { .. } => {
+                stats.fk_checks += 1;
+            }
             _ => {}
         }
     }
@@ -590,6 +619,41 @@ mod tests {
         }
         for value in &row[7..] {
             assert!(matches!(value, Value::Text(text) if text.as_str() == "1:9"));
+        }
+    }
+
+    #[test]
+    fn foreign_key_checks_find_child_rows_without_a_parent_row() {
+        let io = Arc::new(MemoryIO::new());
+        let database = Database::open_file(io, ":memory:", Arc::new(SqliteDialect)).unwrap();
+        let connection = database
+            .connect(ConnectOpts::new(SessionRole::Superuser))
+            .unwrap();
+        for (_, sql) in crate::workloads::fk_sim_schema() {
+            connection.execute(&sql).unwrap();
+        }
+        // Foreign keys are off, so the orphan rows (2, 2, NULL) and (1, NULL, 'k2') go in.
+        connection
+            .execute("INSERT INTO fk_parent VALUES (1, 'k1', 0), (3, NULL, 0)")
+            .unwrap();
+        connection
+            .execute("INSERT INTO fk_child_cascade VALUES (1, 1, 'k1', 0), (2, 2, NULL, 0)")
+            .unwrap();
+        connection
+            .execute("INSERT INTO fk_child_set_null VALUES (1, NULL, 'k2', 0), (2, 3, NULL, 0)")
+            .unwrap();
+
+        for pragma in [true, false] {
+            let sql = Operation::CheckForeignKeys { pragma }.sql();
+            let mut statement = connection.prepare(&sql).unwrap();
+            let mut orphans = 0;
+            statement
+                .run_with_row_callback(|_| {
+                    orphans += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(orphans, 2, "{sql}");
         }
     }
 
