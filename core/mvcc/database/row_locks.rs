@@ -34,6 +34,7 @@ use crate::skiplist::SkipMap;
 use crate::sync::{Arc, Mutex};
 use crate::{turso_assert_eq, LimboError, Result};
 use std::ops::Bound;
+use turso_macros::spec;
 
 /// The strength of a row lock. The names are the ones of the PostgreSQL row
 /// lock modes, so that `SELECT ... FOR KEY SHARE` and the other locking clauses
@@ -199,7 +200,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             if holders
                 .uncommitted
                 .iter()
-                .any(|(holder, _)| *holder == tx_id)
+                .any(|&(holder, held_mode)| holder == tx_id && held_mode == mode)
             {
                 return Ok(());
             }
@@ -223,18 +224,6 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             .try_get_or_insert_with(id, || Arc::new(RowLockEntry::default()))
     }
 
-    /// The version chain of `id`, if the MvStore has one.
-    fn version_chain_of(&self, id: &RowID) -> Option<RowVersions<A>> {
-        match &id.row_id {
-            RowKey::Int(_) => self.rows.get(id).map(|entry| entry.value().clone()),
-            RowKey::Record(key) => {
-                let index = self.index_rows.get(&id.table_id)?;
-                let chain = index.value().get(&**key)?;
-                Some(chain.value().clone())
-            }
-        }
-    }
-
     /// Checks the locks of a transaction that is committing with `end_ts`
     /// against the writes of other transactions to the locked rows.
     pub(super) fn check_held_row_locks(&self, tx: &Transaction<A>, end_ts: u64) -> Result<()> {
@@ -253,6 +242,18 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             }
         }
         Ok(())
+    }
+
+    /// The version chain of `id`, if the MvStore has one.
+    fn version_chain_of(&self, id: &RowID) -> Option<RowVersions<A>> {
+        match &id.row_id {
+            RowKey::Int(_) => self.rows.get(id).map(|entry| entry.value().clone()),
+            RowKey::Record(key) => {
+                let index = self.index_rows.get(&id.table_id)?;
+                let chain = index.value().get(&**key)?;
+                Some(chain.value().clone())
+            }
+        }
     }
 
     /// Checks the chain `versions` of `id`, which a transaction committing with
@@ -363,6 +364,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
     /// Moves at most `max` of the locks of `tx` from its id to its commit
     /// timestamp, and forgets them. Returns true when no lock is left. All
     /// locks must be moved before `tx` leaves `txs`.
+    #[spec(ensures: |out| !*out || tx.row_locks.lock().is_empty())]
     pub(super) fn rewrite_row_locks_to_timestamp(
         &self,
         tx: &Transaction<A>,
@@ -375,7 +377,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             let mut holders = lock.entry.holders.lock();
             holders
                 .uncommitted
-                .retain(|(holder, _)| *holder != tx.tx_id);
+                .retain(|&(holder, held_mode)| !(holder == tx.tx_id && held_mode == lock.mode));
             let committed_ts = holders.committed_ts_mut(lock.mode);
             *committed_ts = Some(committed_ts.map_or(end_ts, |ts| ts.max(end_ts)));
         }
@@ -385,6 +387,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
     /// Removes the locks that `tx` took after it had taken `keep` of them.
     /// Rollback calls it with zero; a read-only commit calls it too, because
     /// no write of the transaction depends on its locks.
+    #[spec(ensures: tx.row_locks.lock().len() <= keep)]
     pub(super) fn release_row_locks(&self, tx: &Transaction<A>, keep: usize) {
         let mut held = tx.row_locks.lock();
         if held.len() <= keep {
@@ -395,32 +398,19 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
                 .holders
                 .lock()
                 .uncommitted
-                .retain(|(holder, _)| *holder != tx.tx_id);
+                .retain(|&(holder, held_mode)| !(holder == tx.tx_id && held_mode == lock.mode));
         }
     }
 
-    /// The commit timestamp at or below which garbage collection may forget a
-    /// committed holder: the lowest begin timestamp of the open transactions,
-    /// but no higher than the clock at the sample.
-    ///
-    /// The clock bound matters when no transaction is open, where the low-water
-    /// mark is `u64::MAX`. A transaction can begin, and a holder commit, while
-    /// the pass runs. The holder then commits above the clock at the sample, so
-    /// its lock stays. A holder that committed at or below the clock took its
-    /// commit timestamp before the sample, so each transaction that began before
-    /// it was in `txs` at the sample, and each one that begins later sees it.
-    pub(super) fn row_lock_gc_horizon(&self) -> u64 {
-        let mut horizon = 0;
-        self.clock
-            .get_timestamp(|now| horizon = self.compute_lwm().min(now));
-        horizon
-    }
-
     /// Removes the locks that no transaction can conflict with anymore, in at
-    /// most `max_entries` entries, from where the previous call stopped. Returns
-    /// true when the pass reached the end of the map. One caller at a time:
-    /// `gc_incremental` runs single-flight.
+    /// most `max_entries` entries, from where the previous call stopped.
+    /// Returns true when the pass reached the end of the map. One caller at a
+    /// time: `gc_incremental` runs single-flight.
     pub(super) fn gc_row_locks_incremental(&self, max_entries: usize) -> bool {
+        if max_entries == 0 {
+            return false;
+        }
+
         let start = match self.gc_row_locks_cursor.lock().take() {
             Some(id) => Bound::Excluded(id),
             None => Bound::Unbounded,
@@ -437,10 +427,31 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         self.gc_row_locks_from(self.row_lock_gc_horizon(), Bound::Unbounded, usize::MAX);
     }
 
+    /// The commit timestamp at or below which garbage collection may forget a
+    /// committed holder: the lowest begin timestamp of the open transactions,
+    /// but no higher than the clock at the sample.
+    ///
+    /// The clock bound matters when no transaction is open, where the low-water
+    /// mark is `u64::MAX`. A transaction can begin, and a holder commit, while
+    /// the pass runs. The holder then commits above the clock at the sample, so
+    /// its lock stays. A holder that committed at or below the clock took its
+    /// commit timestamp before the sample, so each transaction that began
+    /// before it was in `txs` at the sample, and each one that begins later
+    /// sees it.
+    #[spec(ensures: |out| *out <= self.compute_lwm() && *out < self.clock.peek())]
+    pub(super) fn row_lock_gc_horizon(&self) -> u64 {
+        let mut horizon = 0;
+        self.clock
+            .get_timestamp(|now| horizon = self.compute_lwm().min(now));
+
+        horizon
+    }
+
     /// Forgets the committed holders at or below `horizon` (see
     /// [`Self::row_lock_gc_horizon`]) in at most `max_entries` entries from
     /// `start`, and removes the entries left without holders. Returns the key
     /// to resume after, or `None` when the pass reached the end of the map.
+    #[spec(requires: horizon <= self.compute_lwm() && max_entries > 0)]
     pub(super) fn gc_row_locks_from(
         &self,
         horizon: u64,

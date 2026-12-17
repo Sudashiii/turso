@@ -4260,6 +4260,31 @@ fn row_lock_gc_keeps_a_lock_committed_after_an_idle_horizon_sample() {
     ));
 }
 
+#[test]
+fn row_lock_gc_incremental_with_zero_budget_does_not_report_completion() {
+    let db = MvccTestDb::new();
+    let parent = RowID::new((-2).into(), RowKey::Int(1));
+    let tx = db
+        .mvcc_store
+        .begin_tx(db.conn.pager.load().clone())
+        .unwrap();
+    db.mvcc_store
+        .lock_row(tx, parent, RowLockMode::KeyShare)
+        .unwrap();
+    db.mvcc_store
+        .insert(tx, generate_simple_string_row((-3).into(), 10, "child"))
+        .unwrap();
+    commit_tx(db.mvcc_store.clone(), &db.conn, tx).unwrap();
+
+    assert!(
+        !db.mvcc_store.gc_row_locks_incremental(0),
+        "a zero-entry pass must not claim it swept the lock map"
+    );
+    assert_eq!(db.mvcc_store.debug_gc_snapshot().locked_rows, 1);
+    assert!(db.mvcc_store.gc_row_locks_incremental(1));
+    assert_eq!(db.mvcc_store.debug_gc_snapshot().locked_rows, 0);
+}
+
 #[path = "group_commit_tests.rs"]
 mod group_commit_tests;
 
