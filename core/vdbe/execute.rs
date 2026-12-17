@@ -14618,8 +14618,8 @@ pub fn op_sequence_compute_next(
 
     let seq = connection
         .with_schema(*db, |s| s.get_sequence(*namespace, seq_name).cloned())
-        .ok_or_else(|| {
-            crate::LimboError::ParseError(format!("sequence \"{seq_name}\" does not exist"))
+        .ok_or_else(|| crate::LimboError::UndefinedSequence {
+            name: seq_name.to_string(),
         })?;
 
     let was_empty = state.registers[*was_empty_reg]
@@ -14767,8 +14767,8 @@ pub fn op_sequence_track_allocation(
     if let Some(mv_store) = connection.mv_store_for_db(*db) {
         let seq = connection
             .with_schema(*db, |s| s.get_sequence(*namespace, seq_name).cloned())
-            .ok_or_else(|| {
-                crate::LimboError::ParseError(format!("sequence \"{seq_name}\" does not exist"))
+            .ok_or_else(|| crate::LimboError::UndefinedSequence {
+                name: seq_name.to_string(),
             })?;
         let current_watermark =
             crate::mvcc::database::first_unsafe_sequence_watermark(&seq, value, true);

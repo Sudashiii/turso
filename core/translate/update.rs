@@ -16,7 +16,7 @@ use crate::translate::trigger_exec::{
 };
 use crate::translate::{roles, row_security};
 use crate::{
-    bail_parse_error,
+    bail_error, bail_parse_error,
     schema::Table,
     util::normalize_ident,
     vdbe::builder::{ProgramBuilder, ProgramBuilderOpts},
@@ -279,7 +279,8 @@ pub(super) fn bind_update(
         s.get_table(namespace.id, target_name.as_str())
     }) {
         Some(table) => table,
-        None => bail_parse_error!(
+        None => bail_error!(
+            UndefinedTable,
             "no such table: {}",
             crate::util::table_name_for_error(&body.tbl_name)
         ),

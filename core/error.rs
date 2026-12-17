@@ -189,6 +189,12 @@ pub enum LimboError {
     SequenceExhausted(Box<SequenceExhausted>),
     #[error("{0}")]
     ParseError(String),
+    /// A statement names a table, a view or an index that does not exist, or
+    /// a table that its FROM clause does not have.
+    #[error("{0}")]
+    UndefinedTable(String),
+    #[error("sequence \"{name}\" does not exist")]
+    UndefinedSequence { name: String },
     /// A statement names a column that its table does not have. The message
     /// is the one that SQLite gives.
     #[error("{0}")]
@@ -605,6 +611,29 @@ macro_rules! bail_parse_error {
     };
 }
 
+/// Like [bail_parse_error!], for a variant of [LimboError] that holds only a
+/// message: `bail_error!(UndefinedTable, "no such table: {name}")`.
+macro_rules! bail_error {
+    ($variant:ident, $($arg:tt)*) => {
+        return $crate::error::cold_return(Err($crate::error::error_with_message(
+            $crate::LimboError::$variant,
+            format_args!($($arg)*),
+        ).into()))
+    };
+}
+pub(crate) use bail_error;
+
+/// Builds the error for [bail_error!], out of line for the reason that
+/// [parse_error] gives.
+#[cold]
+#[inline(never)]
+pub(crate) fn error_with_message(
+    variant: fn(String) -> LimboError,
+    message: std::fmt::Arguments<'_>,
+) -> LimboError {
+    variant(std::fmt::format(message))
+}
+
 #[macro_export]
 macro_rules! bail_corrupt_error {
     ($($arg:tt)*) => {
@@ -709,6 +738,24 @@ impl LimboError {
                 | Self::InvalidTextRepresentation(_)
                 | Self::NumberOutOfRange(_)
                 | Self::DivisionByZero
+        )
+    }
+
+    /// Whether the statement itself is wrong: its SQL names what does not
+    /// exist or asks for what core refuses, or a text in it is not valid JSON.
+    /// The database and the transaction are not the cause of the error.
+    pub fn is_statement_error(&self) -> bool {
+        matches!(
+            self,
+            Self::ParseError(_)
+                | Self::UndefinedTable(_)
+                | Self::UndefinedSequence { .. }
+                | Self::UndefinedColumn(_)
+                | Self::UndefinedObject { .. }
+                | Self::InvalidFunctionType { .. }
+                | Self::NotSupported(_)
+                | Self::DependentObjects(_)
+                | Self::WrongObjectType(_)
         )
     }
 

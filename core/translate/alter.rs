@@ -577,7 +577,7 @@ pub fn translate_alter_table(
 
     let Some(table) = resolver.with_schema(database_id, |s| s.get_table(namespace.id, table_name))
     else {
-        return Err(LimboError::ParseError(format!(
+        return Err(LimboError::UndefinedTable(format!(
             "no such table: {}",
             crate::util::table_name_for_error(&qualified_name)
         )));
@@ -859,7 +859,7 @@ pub fn translate_alter_table(
                     trigger_entry.namespace.database_id,
                     database_id,
                 )? {
-                    return Err(LimboError::ParseError(format!(
+                    return Err(LimboError::UndefinedTable(format!(
                         "error in trigger {}: no such table: {}",
                         trigger_entry.trigger.name, missing_table
                     )));
@@ -1305,7 +1305,7 @@ pub fn translate_alter_table(
                     trigger_entry.namespace.database_id,
                     database_id,
                 )? {
-                    return Err(LimboError::ParseError(format!(
+                    return Err(LimboError::UndefinedTable(format!(
                         "error in trigger {}: no such table: {}",
                         trigger_entry.trigger.name, missing_table
                     )));
@@ -1718,7 +1718,7 @@ pub fn translate_alter_table(
                         trigger_entry.namespace.database_id,
                         database_id,
                     )? {
-                        return Err(LimboError::ParseError(format!(
+                        return Err(LimboError::UndefinedTable(format!(
                             "error in trigger {}: no such table: {}",
                             trigger_entry.trigger.name, missing_table
                         )));
@@ -2517,7 +2517,10 @@ fn translate_alter_owner(
         if if_exists {
             return Ok(());
         }
-        crate::bail_parse_error!("relation \"{normalized_name}\" does not exist");
+        crate::bail_error!(
+            UndefinedTable,
+            "relation \"{normalized_name}\" does not exist"
+        );
     };
     if namespace.database_id != crate::MAIN_DB_ID {
         crate::bail_parse_error!("permission denied: \"{normalized_name}\" is a system catalog");
@@ -3326,7 +3329,7 @@ fn rewrite_trigger_sql_for_column_rename(
             })
         })
         .ok_or_else(|| {
-            LimboError::ParseError(format!("trigger table not found: {trigger_table_name}"))
+            LimboError::UndefinedTable(format!("trigger table not found: {trigger_table_name}"))
         })?;
 
     // Check if this trigger references the column being renamed
@@ -3338,7 +3341,7 @@ fn rewrite_trigger_sql_for_column_rename(
         })
         .is_none()
     {
-        return Err(LimboError::ParseError(format!(
+        return Err(LimboError::UndefinedTable(format!(
             "target table not found: {target_table_name}"
         )));
     }
@@ -4228,7 +4231,7 @@ impl TriggerColumnRename<'_> {
                     &ctx_name_norm,
                 )
                 .ok_or_else(|| {
-                    LimboError::ParseError(format!("context table not found: {ctx_name_norm}"))
+                    LimboError::UndefinedTable(format!("context table not found: {ctx_name_norm}"))
                 })?;
                 Some((table, ctx_name_norm, is_renaming))
             } else {
