@@ -806,6 +806,7 @@ mod tests {
                 SQLSTATE_SERIALIZATION_FAILURE,
             ),
             (LimboError::BusySnapshot, SQLSTATE_SERIALIZATION_FAILURE),
+            (LimboError::RowLockConflict, SQLSTATE_SERIALIZATION_FAILURE),
             (
                 LimboError::CommitDependencyAborted,
                 SQLSTATE_SERIALIZATION_FAILURE,
