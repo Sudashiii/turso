@@ -2575,9 +2575,9 @@ pub enum Insn {
 
     /// Lock the row or index entry that `cursor_id` is on, for the transaction
     /// of the cursor. In the MVCC journal mode, a conflicting write of another
-    /// transaction fails one of the two with `RowLockConflict`
-    /// (see [`crate::mvcc::database::MvStore::lock_row`]). Without MVCC, one
-    /// writer at a time writes, so the instruction does nothing.
+    /// transaction fails one of the two with `RowLockConflict` (see the
+    /// `mvcc::database::row_locks` module). Without MVCC, one writer at a time
+    /// writes, so the instruction does nothing.
     LockRow {
         cursor_id: CursorID,
         mode: crate::mvcc::database::RowLockMode,

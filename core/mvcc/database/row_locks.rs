@@ -118,17 +118,17 @@ impl RowLockHolders {
 
 /// The locks on one row.
 #[derive(Debug, Default)]
-pub(crate) struct RowLockEntry {
+pub(super) struct RowLockEntry {
     holders: Mutex<RowLockHolders>,
 }
 
-pub(crate) type RowLockMap<A> = SkipMap<RowID, Arc<RowLockEntry>, BasicComparator, A>;
+pub(super) type RowLockMap<A> = SkipMap<RowID, Arc<RowLockEntry>, BasicComparator, A>;
 type RowLockMapEntry<'a, A> = Entry<'a, RowID, Arc<RowLockEntry>, BasicComparator, A>;
 
 /// A lock that a transaction took. The transaction keeps the entry, so that its
 /// commit and its rollback reach the entry without a lookup in the map.
 #[derive(Debug)]
-pub(crate) struct HeldRowLock {
+pub(super) struct HeldRowLock {
     id: RowID,
     mode: RowLockMode,
     entry: Arc<RowLockEntry>,
@@ -141,7 +141,12 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
     /// committed after the snapshot of `tx_id` deleted the row or changed its
     /// key. The row must be visible to `tx_id`. Commit checks the lock again,
     /// because a transaction that has not committed yet can still conflict.
-    pub fn lock_row(&self, tx_id: TxID, id: RowID, mode: RowLockMode) -> Result<()> {
+    pub(in crate::mvcc) fn lock_row(
+        &self,
+        tx_id: TxID,
+        id: RowID,
+        mode: RowLockMode,
+    ) -> Result<()> {
         let tx = self
             .txs
             .get(&tx_id)

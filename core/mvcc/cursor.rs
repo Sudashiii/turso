@@ -911,7 +911,7 @@ impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> MvccLazyCursor<Clock
 
     /// Locks the row or index entry that the cursor is on, for the transaction
     /// of the cursor. See [`MvStore::lock_row`].
-    pub fn lock_current_row(&self, mode: RowLockMode) -> Result<()> {
+    pub(crate) fn lock_current_row(&self, mode: RowLockMode) -> Result<()> {
         let CursorPosition::Loaded { row_id, .. } = &self.current_pos else {
             unreachable!("the translator locks a row only after a seek that found it");
         };

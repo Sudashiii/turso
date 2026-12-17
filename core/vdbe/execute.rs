@@ -13693,7 +13693,7 @@ pub fn op_not_exists(
     Ok(InsnFunctionStepResult::Step)
 }
 
-pub fn op_lock_row(
+pub(super) fn op_lock_row(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
