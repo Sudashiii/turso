@@ -454,6 +454,10 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
         LimboError::UndefinedDatabase { .. } | LimboError::NoSchemaToCreateIn => {
             SQLSTATE_INVALID_SCHEMA_NAME
         }
+        LimboError::DuplicateTable(_) => SQLSTATE_DUPLICATE_TABLE,
+        LimboError::DuplicateColumn(_) => SQLSTATE_DUPLICATE_COLUMN,
+        LimboError::DuplicateSchema(_) => SQLSTATE_DUPLICATE_SCHEMA,
+        LimboError::DuplicateObject(_) => SQLSTATE_DUPLICATE_OBJECT,
         LimboError::UndefinedCast(_) => SQLSTATE_CANNOT_COERCE,
         LimboError::SqlError(msg) => sql_error_sqlstate(msg),
         LimboError::PlanningError(_) => SQLSTATE_SYNTAX_OR_ACCESS_VIOLATION,
@@ -521,18 +525,9 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
     }
 }
 
-/// The SQLSTATE of a parse error that the engine raised. The rules that look
-/// at the start of the message cannot match a name in the message, for
-/// example a column named "no such object". The checks for dependent objects
-/// come first, because their messages end with the error that the dependent
-/// object gives, for example "no such column". A duplicate object is checked
-/// before the "no such ..." rules, because its name sits inside the message, for
-/// example a table named "no such table". A role is not a relation, so a
-/// duplicate role has its own SQLSTATE.
+/// The SQLSTATE of a parse error that the engine raised.
 fn parse_error_sqlstate(msg: &str) -> &'static str {
-    if msg.starts_with("enum label \"") && msg.ends_with("\" already exists") {
-        SQLSTATE_DUPLICATE_OBJECT
-    } else if msg.starts_with('"') && msg.ends_with("\" is not an existing enum label") {
+    if msg.starts_with('"') && msg.ends_with("\" is not an existing enum label") {
         SQLSTATE_INVALID_PARAMETER_VALUE
     } else if msg.starts_with("type ") && msg.ends_with(" is not an enum") {
         SQLSTATE_WRONG_OBJECT_TYPE
@@ -558,12 +553,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_GENERATED_ALWAYS
     } else if is_invalid_sequence_parameter(msg) {
         SQLSTATE_INVALID_PARAMETER_VALUE
-    } else if msg.starts_with("type ") && msg.ends_with(" already exists") {
-        SQLSTATE_DUPLICATE_OBJECT
-    } else if is_duplicate_object_error(msg) {
-        SQLSTATE_DUPLICATE_TABLE
-    } else if msg.starts_with("role \"") && msg.ends_with("\" already exists") {
-        SQLSTATE_DUPLICATE_OBJECT
     } else if msg == turso_core::GENERATION_EXPRESSION_NOT_IMMUTABLE
         || msg == turso_core::INDEX_EXPRESSION_NOT_IMMUTABLE
         || msg == turso_core::INDEX_PREDICATE_NOT_IMMUTABLE
@@ -576,8 +565,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         // which ones. PostgreSQL itself reports 42883 for some of these, so this
         // code differs from 42883 only where PostgreSQL also refuses.
         SQLSTATE_FEATURE_NOT_SUPPORTED
-    } else if msg.contains("already exists") {
-        SQLSTATE_DUPLICATE_TABLE
     } else if msg.starts_with("ambiguous column name") || msg.ends_with("\" is ambiguous") {
         SQLSTATE_AMBIGUOUS_COLUMN
     } else if msg.starts_with("misuse of aggregate")
@@ -622,27 +609,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
 fn is_refused_trigger_assignment(msg: &str) -> bool {
     (msg.starts_with("only a BEFORE INSERT") && msg.contains(" trigger can set NEW."))
         || msg.starts_with("a trigger cannot set the ")
-}
-
-/// Whether a parse error reports that an object already exists, for example
-/// `table t already exists`. The kind at the start and the suffix are checked,
-/// so the name in between can contain the "no such ..." phrases. The message
-/// for a missing INSERT column (`table t has no column named c`) has the same
-/// start and can end with ` already exists` when the column name does, so it
-/// is excluded.
-fn is_duplicate_object_error(msg: &str) -> bool {
-    const KINDS: [&str; 7] = [
-        "table ",
-        "view ",
-        "View ",
-        "index ",
-        "trigger ",
-        "schema ",
-        "sequence ",
-    ];
-    msg.ends_with(" already exists")
-        && KINDS.iter().any(|kind| msg.starts_with(kind))
-        && !msg.contains(" has no column named ")
 }
 
 fn is_identity_write_error(msg: &str) -> bool {
@@ -842,14 +808,6 @@ mod tests {
     #[test]
     fn parse_errors_classify_by_message() {
         for (msg, code) in [
-            ("table t already exists", SQLSTATE_DUPLICATE_TABLE),
-            ("type t already exists", SQLSTATE_DUPLICATE_OBJECT),
-            ("relation \"t\" already exists", SQLSTATE_DUPLICATE_TABLE),
-            ("role \"r\" already exists", SQLSTATE_DUPLICATE_OBJECT),
-            (
-                "role \"no such table\" already exists",
-                SQLSTATE_DUPLICATE_OBJECT,
-            ),
             (
                 "SELECT DISTINCT ON expressions must match initial ORDER BY expressions",
                 SQLSTATE_INVALID_COLUMN_REFERENCE,
@@ -905,22 +863,6 @@ mod tests {
             (
                 "sequence must have same owner as table it is linked to",
                 SQLSTATE_OBJECT_NOT_IN_PREREQUISITE_STATE,
-            ),
-            (
-                "table no such table already exists",
-                SQLSTATE_DUPLICATE_TABLE,
-            ),
-            (
-                "table \"table not found\" already exists",
-                SQLSTATE_DUPLICATE_TABLE,
-            ),
-            (
-                "index no such column already exists",
-                SQLSTATE_DUPLICATE_TABLE,
-            ),
-            (
-                "view no such function already exists",
-                SQLSTATE_DUPLICATE_TABLE,
             ),
             ("malformed JSON", SQLSTATE_INVALID_TEXT_REPRESENTATION),
             (

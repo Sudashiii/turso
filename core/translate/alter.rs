@@ -1045,9 +1045,9 @@ pub fn translate_alter_table(
 
             let new_column_name = column.name.clone();
             if btree.get_column(&new_column_name).is_some() {
-                return Err(LimboError::ParseError(
-                    "duplicate column name: ".to_string() + &new_column_name,
-                ));
+                return Err(LimboError::DuplicateColumn(format!(
+                    "duplicate column name: {new_column_name}"
+                )));
             }
 
             check_column_type(&col_def, table_name, btree.is_strict, &resolver.catalog)?;
@@ -1441,7 +1441,7 @@ pub fn translate_alter_table(
             if !crate::schema::ident::same(resolver.schema().ident_rules(), col_name, from)
                 && btree.get_column(col_name).is_some()
             {
-                return Err(LimboError::ParseError(format!(
+                return Err(LimboError::DuplicateColumn(format!(
                     "duplicate column name: \"{col_name}\""
                 )));
             };

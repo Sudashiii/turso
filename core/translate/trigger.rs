@@ -194,7 +194,8 @@ pub fn translate_create_trigger(
         if if_not_exists {
             return Ok(());
         }
-        bail_parse_error!(
+        bail_error!(
+            DuplicateObject,
             "trigger {} already exists",
             crate::util::identifier_token_for_error(&trigger_name.name)
         );
