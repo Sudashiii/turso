@@ -323,7 +323,8 @@ fn validate_trigger_assignments(
             ast::TriggerEvent::Insert | ast::TriggerEvent::Update | ast::TriggerEvent::UpdateOf(_)
         );
         if !is_before || !has_new {
-            bail_parse_error!(
+            bail_error!(
+                NotSupported,
                 "only a BEFORE INSERT or UPDATE trigger can set NEW.{}",
                 column.as_str()
             );
@@ -333,10 +334,15 @@ fn validate_trigger_assignments(
         );
         let (_, table_column) = assigned_column(&table, &column)?;
         if table_column.is_rowid_alias() {
-            bail_parse_error!("a trigger cannot set the rowid NEW.{}", column.as_str());
+            bail_error!(
+                NotSupported,
+                "a trigger cannot set the rowid NEW.{}",
+                column.as_str()
+            );
         }
         if table_column.is_generated() {
-            bail_parse_error!(
+            bail_error!(
+                NotSupported,
                 "a trigger cannot set the generated column NEW.{}",
                 column.as_str()
             );

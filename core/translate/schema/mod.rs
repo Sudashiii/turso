@@ -3750,7 +3750,8 @@ pub fn translate_alter_type(
                 from,
             )
         })? {
-            bail_parse_error!(
+            bail_error!(
+                NotSupported,
                 "cannot rename value '{from}' of type {shown}: {owner} depends on it"
             );
         }
