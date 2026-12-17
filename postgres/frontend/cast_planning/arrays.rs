@@ -373,15 +373,5 @@ fn convert_element(
     let Some((typmod, is_explicit)) = modifier else {
         return Ok(converted);
     };
-    match target {
-        CastType::Varchar => {
-            crate::pg_type::varchar_length_coercion(&converted, typmod, is_explicit)
-        }
-        CastType::BpChar => crate::pg_type::bpchar_length_coercion(&converted, typmod, is_explicit),
-        CastType::Numeric => crate::pg_type::numeric_modifier_coercion(&converted, typmod),
-        other => Err(not_supported(format!(
-            "a type modifier on an array of {}",
-            other.name()
-        ))),
-    }
+    target.apply_modifier(&converted, typmod, is_explicit)
 }

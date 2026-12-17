@@ -10,6 +10,8 @@ mod datetime;
 mod float;
 mod float_operators;
 mod format_parser;
+mod input;
+pub(crate) use input::register_input_functions;
 mod integer;
 mod integer_casts;
 mod integer_comparisons;
@@ -272,7 +274,8 @@ pub(crate) fn with_catalog_types(mut builder: SchemaBuilder) -> Result<SchemaBui
         if row.typtype == 'p' && row.typname != "any" && row.array_element().is_none() {
             builder = builder.builtin_type(&pseudo::Pseudo(row.typname))?;
         } else if let Some(ty) = codec(row) {
-            builder = builder.builtin_type(ty)?;
+            builder = builder
+                .builtin_type_with_input(ty, Some(turso_core::ast::FunctionId(row.typinput)))?;
         }
     }
     Ok(builder)
@@ -347,7 +350,7 @@ pub(crate) fn input_of_type_that_stores_no_text(declared_type: &str) -> Option<T
 #[derive(Debug)]
 pub(crate) struct NamedType {
     pub(crate) written_name: String,
-    pub(crate) modifiers: Vec<i64>,
+    pub(crate) typmod: Option<i64>,
     pub(crate) array_dimensions: u32,
     pub(crate) element_oid: i64,
 }
@@ -389,7 +392,9 @@ pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<Nam
         }
     };
     let element_oid = i64::from(element_oid);
-    if !written.modifiers.is_empty() {
+    let typmod = if written.modifiers.is_empty() {
+        None
+    } else {
         if type_modifier_input(element_oid).is_none() {
             return Err(sqlstate_error(
                 SQLSTATE_SYNTAX_ERROR,
@@ -404,11 +409,11 @@ pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<Nam
                 None,
             ));
         }
-        type_modifier(element_oid, &written.modifiers)?;
-    }
+        type_modifier(element_oid, &written.modifiers)?
+    };
     Ok(NamedType {
         written_name,
-        modifiers: written.modifiers,
+        typmod,
         array_dimensions: dimensions,
         element_oid,
     })
@@ -519,6 +524,15 @@ mod tests {
         let row = turso_pg_catalog::PgType::by_oid(71).unwrap();
         assert_eq!(row.typinput, record.typinput);
         assert!(type_input(row.oid.into()).is_none());
+    }
+
+    #[test]
+    fn built_in_values_use_catalog_input_without_an_encoder() {
+        for row in &PG_TYPE {
+            let Some(ty) = codec(row) else { continue };
+            assert!(type_input(row.oid.into()).is_some(), "{}", row.typname);
+            assert!(ty.encode().is_none(), "{}", row.typname);
+        }
     }
 
     #[test]

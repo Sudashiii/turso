@@ -2,7 +2,7 @@
 
 use super::{FormatName, TypeCodec};
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, Subscript, TextInput, Type};
+use turso_core::types::{Order, Subscript, TextInput, Type};
 use turso_core::{Result, Value};
 use turso_pg_parser::translator::clip_to_identifier_length;
 
@@ -30,12 +30,12 @@ impl Type for Name {
         "text"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| name_input(text))
+    fn distinct_storage(&self) -> bool {
+        true
     }
 
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(name_encode))
+    fn input(&self) -> Option<TextInput> {
+        Some(|_, text| name_input(text))
     }
 
     fn subscript(&self) -> Option<Subscript> {
@@ -70,15 +70,6 @@ fn name_subscript(name: &str, subscript: i64) -> Option<String> {
         None => Some(String::new()),
         Some(byte) if byte.is_ascii() => Some(char::from(*byte).to_string()),
         Some(_) => None,
-    }
-}
-
-/// A text that is stored in a column, or compared with one, is cut as the
-/// INPUT cuts it.
-fn name_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Text(text) => name_input(text.as_str()),
-        other => Ok(other.clone()),
     }
 }
 

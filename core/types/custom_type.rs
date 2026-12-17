@@ -160,7 +160,7 @@ pub trait Type: Debug + Send + Sync {
     /// input function of a PostgreSQL type does (`typinput` in pg_type). A
     /// dialect calls it where its rules read text as the type: for a string
     /// literal, for a parameter with no type and for a cast from text. Core
-    /// does not call it.
+    /// uses the same input for untyped operands in comparisons.
     ///
     /// FIXME(pg-catalog): Only a type written in Rust has an INPUT. PostgreSQL's CREATE TYPE names the input function of a new type (`CREATE TYPE name (INPUT = function, OUTPUT = function, ...)`). When the PostgreSQL frontend supports that statement, the function it names is the INPUT of the type it creates: [UserType] gets an INPUT that calls it, and the frontend's lookup of the INPUT of a type (`typinput` of its pg_type row) finds it as it finds the INPUT of a built-in type. Do not add another way to read the text of a type.
     fn input(&self) -> Option<TextInput> {
@@ -182,6 +182,12 @@ pub trait Type: Debug + Send + Sync {
     /// not an array does.
     fn subscript(&self) -> Option<Subscript> {
         None
+    }
+
+    /// Whether the stored representation has a different meaning from
+    /// the base type, even when no conversion runs on a typed value.
+    fn distinct_storage(&self) -> bool {
+        false
     }
 
     /// ENCODE: turns a value that is written into the stored form.

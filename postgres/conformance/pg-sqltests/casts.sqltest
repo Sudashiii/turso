@@ -249,3 +249,26 @@ test cast-boolean-and-text-to-jsonb {
 expect {
     true|5
 }
+
+test catalog-input-for-writes-scans-and-index-keys {
+    CREATE TABLE typed_inputs (
+        id int, flag boolean, addr macaddr, uid uuid, day date, net inet,
+        doc jsonb, flags boolean[]
+    );
+    INSERT INTO typed_inputs VALUES (
+        1, 'yes', '08002b010203', '{A0EEBC999C0B4EF8BB6D6BB9BD380A11}',
+        '2026-01-02', '192.0.2.1', '{"a":1}', '{yes,no}'
+    );
+    INSERT INTO typed_inputs SELECT 2, flag, addr, uid, day, net, doc, flags FROM typed_inputs;
+    SELECT id FROM typed_inputs WHERE uid='A0EEBC999C0B4EF8BB6D6BB9BD380A11' ORDER BY id;
+    CREATE INDEX typed_uid ON typed_inputs (uid);
+    SELECT id FROM typed_inputs WHERE uid='A0EEBC999C0B4EF8BB6D6BB9BD380A11' ORDER BY id;
+    SELECT flag, addr, uid, day, net, doc, flags FROM typed_inputs WHERE id=2;
+}
+expect {
+    1
+    2
+    1
+    2
+    t|08:00:2b:01:02:03|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|2026-01-02|192.0.2.1|{"a": 1}|{t,f}
+}

@@ -529,8 +529,7 @@ fn is_untyped_operand(expr: &ast::Expr) -> Result<bool> {
 
 /// Whether a string literal or parameter compared with a value of `resolved`
 /// is converted to the type. A type whose order reads text, such as numeric,
-/// converts the other operand when it compares instead, and a type without
-/// ENCODE reads a value as it is written.
+/// converts the other operand when it compares instead.
 fn converts_untyped_operands(resolved: &ResolvedType) -> bool {
     resolved
         .ordering()
@@ -538,7 +537,7 @@ fn converts_untyped_operands(resolved: &ResolvedType) -> bool {
         && resolved
             .chain
             .iter()
-            .any(|type_def| type_def.encode().is_some())
+            .any(|type_def| type_def.input.is_some() || type_def.encode().is_some())
 }
 
 /// Stores the string literal or parameter in `reg` as a value of `resolved`,
@@ -551,7 +550,21 @@ pub(crate) fn emit_untyped_operand_store(
     reg: usize,
     resolver: &Resolver,
 ) -> Result<()> {
+    if let Some(input) = resolved.chain.iter().find_map(|ty| ty.input) {
+        return emit_text_input(program, input, reg, resolver);
+    }
     emit_store_value(program, resolved, reg, Coerce::Skip, resolver)
+}
+
+/// The scalar call reads the argument before it writes the result to the same register.
+fn emit_text_input(
+    program: &mut ProgramBuilder,
+    input: ast::FunctionId,
+    reg: usize,
+    resolver: &Resolver,
+) -> Result<()> {
+    let func = resolver.resolve_function_id(input, 1)?;
+    emit_function_call(program, FuncCtx::new(func, 1), &[reg], reg)
 }
 
 /// Evaluate an index expression in a DML context (INSERT/UPDATE/UPSERT) from
@@ -827,6 +840,19 @@ pub(crate) fn emit_store_value(
         reg,
         target_pc: skip_label,
     });
+    // A trigger assignment or an array element can reach storage without
+    // an expression cast. For a non-text representation any remaining
+    // text is input. An already converted value must pass through unchanged.
+    if resolved.storage_class()? != crate::types::StorageClass::Text {
+        if let Some(input) = resolved
+            .chain
+            .iter()
+            .filter(|ty| ty.distinct_storage)
+            .find_map(|ty| ty.input)
+        {
+            emit_text_input(program, input, reg, resolver)?;
+        }
+    }
     for type_def in &resolved.chain {
         if let Some(encode) = type_def.encode() {
             emit_conversion(program, type_def, "ENCODE", encode, reg, resolver)?;
@@ -932,7 +958,9 @@ pub(crate) fn emit_encode_for_comparison(
     resolver: &Resolver,
 ) -> Result<()> {
     for type_def in chain {
-        if let Some(encode) = type_def.encode() {
+        if let Some(input) = type_def.input {
+            emit_text_input(program, input, reg, resolver)?;
+        } else if let Some(encode) = type_def.encode() {
             emit_conversion(program, type_def, "ENCODE", encode, reg, resolver)?;
         }
     }

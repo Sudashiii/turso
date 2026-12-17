@@ -3,7 +3,7 @@
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
+use turso_core::types::{Order, TextInput, TextOutput, Type};
 use turso_core::{Result, Value};
 use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION};
 
@@ -31,12 +31,12 @@ impl Type for Uuid {
         "blob"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| uuid_input(text))
+    fn distinct_storage(&self) -> bool {
+        true
     }
 
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(uuid_encode))
+    fn input(&self) -> Option<TextInput> {
+        Some(|_, text| uuid_input(text))
     }
 
     fn output(&self) -> Option<TextOutput> {
@@ -51,15 +51,6 @@ impl Type for Uuid {
 /// The 16 bytes of the uuid that `text` is, as `uuid_in` reads it.
 fn uuid_input(text: &str) -> Result<Value> {
     Ok(Value::from_slice(&uuid_bytes(text)?)?)
-}
-
-/// A blob of 16 bytes is stored as it is. Text is read with the INPUT.
-fn uuid_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Blob(blob) if blob.len() == UUID_LEN => Ok(value.clone()),
-        Value::Text(text) => uuid_input(text.as_str()),
-        other => Err(invalid_uuid(&other.to_string())),
-    }
 }
 
 /// The canonical text of a stored value of 16 bytes, as `uuid_out` writes it.

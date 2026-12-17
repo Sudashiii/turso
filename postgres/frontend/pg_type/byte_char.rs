@@ -4,7 +4,7 @@
 use super::{type_param, FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
+use turso_core::types::{Order, TextInput, TextOutput, Type};
 use turso_core::{Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE};
 
@@ -26,16 +26,16 @@ impl Type for ByteChar {
         "integer"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         Some(|_, text| Ok(Value::from_i64(i64::from(char_input(text)))))
     }
 
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(char_output))
-    }
-
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(encode_char))
     }
 
     fn order(&self) -> Order {
@@ -90,16 +90,6 @@ fn char_output(value: &Value) -> Result<String> {
     stored_byte(value)
         .map(char_text)
         .ok_or_else(|| not_a_char(value))
-}
-
-/// Text is read with the INPUT, and a number is the stored form.
-fn encode_char(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::Text(text) => Ok(Value::from_i64(i64::from(char_input(text.as_str())))),
-        Value::Numeric(Numeric::Integer(_)) if stored_byte(value).is_some() => Ok(value.clone()),
-        other => Err(not_a_char(other)),
-    }
 }
 
 fn not_a_char(value: &Value) -> turso_core::LimboError {

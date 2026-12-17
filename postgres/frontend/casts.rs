@@ -71,6 +71,24 @@ pub(crate) enum CastType {
 }
 
 impl CastType {
+    /// Apply the modifier after the input function or cast has produced the stored value.
+    pub(crate) fn apply_modifier(
+        self,
+        value: &Value,
+        typmod: i64,
+        is_explicit: bool,
+    ) -> Result<Value> {
+        match self {
+            Self::Varchar => crate::pg_type::varchar_length_coercion(value, typmod, is_explicit),
+            Self::BpChar => crate::pg_type::bpchar_length_coercion(value, typmod, is_explicit),
+            Self::Numeric => crate::pg_type::numeric_modifier_coercion(value, typmod),
+            other => Err(crate::error::not_supported(format!(
+                "a type modifier on an array of {}",
+                other.name()
+            ))),
+        }
+    }
+
     /// Whether the type is one of the string types, which a value of any type
     /// casts to through its text.
     pub(crate) fn is_string(self) -> bool {

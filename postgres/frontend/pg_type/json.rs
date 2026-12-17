@@ -1,12 +1,10 @@
 //! PostgreSQL's json type.
 
 use super::{FormatName, TypeCodec};
-use crate::error::sqlstate_error;
 use crate::functions::{invalid_json, jsonb_text};
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, Type};
-use turso_core::{LimboError, Result, Value};
-use turso_pg_parser::sqlstate::SQLSTATE_FEATURE_NOT_SUPPORTED;
+use turso_core::types::{Order, TextInput, Type};
+use turso_core::{Result, Value};
 
 /// PostgreSQL's json: JSON text, stored exactly as it is written, with its
 /// spaces, the order of its fields and fields with the same name. Only the
@@ -31,12 +29,12 @@ impl Type for Json {
         "text"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| json_input(text))
+    fn distinct_storage(&self) -> bool {
+        true
     }
 
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(json_encode))
+    fn input(&self) -> Option<TextInput> {
+        Some(|_, text| json_input(text))
     }
 
     fn order(&self) -> Order {
@@ -55,16 +53,6 @@ impl TypeCodec for Json {
 fn json_input(text: &str) -> Result<Value> {
     check_json_syntax(text)?;
     Ok(Value::build_text(text.to_string()))
-}
-
-/// Stores a json value as its text. Text must be JSON. Another value, such
-/// as the result of a function that returns json, is stored as its text.
-fn json_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Text(text) => json_input(text.as_str()),
-        Value::Null => Ok(Value::Null),
-        other => json_input(&other.to_string()),
-    }
 }
 
 /// Fails with 22P02 when `text` is not JSON. As in PostgreSQL, the escapes of
@@ -113,12 +101,12 @@ impl Type for Jsonb {
         "text"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| jsonb_input(text))
+    fn distinct_storage(&self) -> bool {
+        true
     }
 
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(jsonb_encode))
+    fn input(&self) -> Option<TextInput> {
+        Some(|_, text| jsonb_input(text))
     }
 
     fn casts_to_numbers_and_booleans(&self) -> bool {
@@ -139,24 +127,4 @@ impl TypeCodec for Jsonb {
 /// The jsonb value that `text` is, as PostgreSQL's jsonb_in reads it.
 fn jsonb_input(text: &str) -> Result<Value> {
     Ok(Value::build_text(jsonb_text(text)?))
-}
-
-/// Stores a jsonb value in the form jsonb_out writes it.
-fn jsonb_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Text(text) => jsonb_input(text.as_str()),
-        Value::Null => Ok(Value::Null),
-        Value::Blob(_) => Err(binary_jsonb()),
-        other => jsonb_input(&other.to_string()),
-    }
-}
-
-/// The error for a value in the binary form of SQLite's jsonb(), which an
-/// older version stored in a jsonb column.
-fn binary_jsonb() -> LimboError {
-    sqlstate_error(
-        SQLSTATE_FEATURE_NOT_SUPPORTED,
-        "a jsonb value in the binary form of an older version is not supported",
-        None,
-    )
 }

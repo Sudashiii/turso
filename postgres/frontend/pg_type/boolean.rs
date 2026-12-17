@@ -34,6 +34,10 @@ impl Type for Boolean {
         "integer"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         Some(|_, text| bool_input(text))
     }
@@ -42,8 +46,8 @@ impl Type for Boolean {
         Some(TextOutput::from_fn(bool_output))
     }
 
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(bool_encode))
+    fn coerce(&self) -> Option<Conversion> {
+        Some(Conversion::Function(check_boolean))
     }
 
     fn cast(&self) -> Option<Conversion> {
@@ -74,6 +78,19 @@ fn bool_input(text: &str) -> Result<Value> {
     }
 }
 
+/// A stored boolean is 0 or 1. Only an explicit cast maps other
+/// integers to a truth value.
+fn check_boolean(value: &Value, _params: &[Value]) -> Result<Value> {
+    match value {
+        Value::Numeric(Numeric::Integer(0 | 1)) => Ok(value.clone()),
+        other => Err(sqlstate_error(
+            SQLSTATE_DATATYPE_MISMATCH,
+            format!("the value {other} is not of type boolean"),
+            None,
+        )),
+    }
+}
+
 /// `t` for a nonzero integer and `f` for 0, as PostgreSQL's boolean output.
 fn bool_output(value: &Value) -> Result<String> {
     match value {
@@ -88,27 +105,13 @@ fn bool_output(value: &Value) -> Result<String> {
     }
 }
 
-/// FIXME(pg-catalog): The cast table of casts.rs reads a string literal with the INPUT before the value gets here. Text still gets here from a value whose type core cannot name, such as the result of most functions, and from the elements of an array, and it is read with the INPUT too. A typed expression tree lets the cast table refuse or convert these, and then a boolean stores only 1 and 0 and needs no ENCODE.
-/// A boolean value is the integer 1 or 0 already.
-fn bool_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Numeric(Numeric::Integer(0 | 1)) => Ok(value.clone()),
-        Value::Text(text) => bool_input(text.as_str()),
-        other => Err(sqlstate_error(
-            SQLSTATE_DATATYPE_MISMATCH,
-            format!("the value {other} is not of type boolean"),
-            None,
-        )),
-    }
-}
-
 /// FIXME(pg-catalog): This hand-codes the pg_cast entry from integer to boolean (function bool(integer)) for every integer value. The cast table of casts.rs decides a cast to boolean from a value whose type core can name, and refuses smallint and bigint. This function still decides for a value with no known type, such as the result of most functions: `length('ab')::boolean` is true here, as in PostgreSQL, and so is a bigint function result, which PostgreSQL refuses. A typed expression tree, where every expression has a registered type, lets the cast table decide these too and removes this function.
 /// PostgreSQL casts an integer to boolean, but does not store one in a boolean
-/// column: every nonzero integer is true in a cast. Other values are left
-/// as they are, and `bool_encode` reads them as it does for a column.
+/// column: every nonzero integer is true in a cast. Text uses the boolean input function.
 fn bool_cast(value: &Value, _params: &[Value]) -> Result<Value> {
     match value {
         Value::Numeric(Numeric::Integer(integer)) => Ok(Value::from_i64(i64::from(*integer != 0))),
+        Value::Text(text) => bool_input(text.as_str()),
         other => Ok(other.clone()),
     }
 }

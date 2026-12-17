@@ -46,7 +46,7 @@ impl Vector {
             ));
             rest = rest[token_len..].trim_start_matches(' ');
         }
-        encode(elements)
+        store_vector(elements)
     }
 
     /// The element that `token` is, with `rest` quoted in an error as PostgreSQL does.
@@ -88,17 +88,17 @@ impl Vector {
         }
     }
 
-    /// The vector that a value written to a column or cast to the type is.
-    fn encode(self, value: &Value) -> Result<Value> {
-        match value {
-            Value::Text(text) => self.read(text.as_str()),
-            Value::Blob(blob) if self.is_vector(blob) => Ok(value.clone()),
-            _ => Err(sqlstate_error(
-                SQLSTATE_CANNOT_COERCE,
-                format!("cannot cast this value to {}", self.name()),
-                None,
-            )),
+    /// An ordinary array has the same storage class as a vector. Check
+    /// its lower bound and element range before accepting an array cast.
+    fn check_vector(self, value: &Value) -> Result<Value> {
+        if matches!(value, Value::Blob(blob) if self.is_vector(blob)) {
+            return Ok(value.clone());
         }
+        Err(sqlstate_error(
+            SQLSTATE_CANNOT_COERCE,
+            format!("cannot cast this value to {}", self.name()),
+            None,
+        ))
     }
 
     fn is_vector(self, blob: &[u8]) -> bool {
@@ -116,7 +116,7 @@ impl Vector {
     }
 }
 
-fn encode(elements: Vec<Value>) -> Result<Value> {
+fn store_vector(elements: Vec<Value>) -> Result<Value> {
     ArrayValue {
         dimensions: 1,
         lower_bound: LOWER_BOUND,
@@ -136,7 +136,7 @@ pub(crate) fn oidvector_value(elements: &[i64]) -> Value {
 }
 
 fn vector_value(elements: &[i64]) -> Value {
-    encode(
+    store_vector(
         elements
             .iter()
             .map(|element| Value::from_i64(*element))
@@ -150,14 +150,6 @@ pub(crate) fn vector_text(blob: &[u8]) -> Option<String> {
     let array = ArrayValue::decode(blob).ok()?;
     let elements: Vec<String> = array.elements.iter().map(Value::to_string).collect();
     Some(elements.join(" "))
-}
-
-fn int2vector_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    Vector::Int2.encode(value)
-}
-
-fn oidvector_encode(value: &Value, _params: &[Value]) -> Result<Value> {
-    Vector::Oid.encode(value)
 }
 
 impl Type for Vector {
@@ -176,6 +168,10 @@ impl Type for Vector {
         "blob"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         Some(match self {
             Vector::Int2 => |_, text| Vector::Int2.read(text),
@@ -183,10 +179,10 @@ impl Type for Vector {
         })
     }
 
-    fn encode(&self) -> Option<Conversion> {
+    fn coerce(&self) -> Option<Conversion> {
         Some(Conversion::Function(match self {
-            Vector::Int2 => int2vector_encode,
-            Vector::Oid => oidvector_encode,
+            Vector::Int2 => |value, _| Vector::Int2.check_vector(value),
+            Vector::Oid => |value, _| Vector::Oid.check_vector(value),
         }))
     }
 
@@ -277,8 +273,8 @@ mod tests {
     #[test]
     fn a_blob_is_a_vector_only_if_it_starts_at_subscript_zero() {
         let one_based = ArrayValue::new(vec![Value::from_i64(1)]).encode().unwrap();
-        assert!(Vector::Int2.encode(&one_based).is_err());
-        let zero_based = Vector::Int2.read("1").unwrap();
-        assert!(Vector::Int2.encode(&zero_based).is_ok());
+        assert!(Vector::Int2.check_vector(&one_based).is_err());
+        let zero_based = Vector::Int2.input().unwrap()(None, "1").unwrap();
+        assert!(Vector::Int2.check_vector(&zero_based).is_ok());
     }
 }

@@ -39,7 +39,7 @@ use input::{DateTimeError, Decoded};
 pub(crate) use operators::{register_date_operator_functions, DateOperator};
 use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, TextOutputFn, Type};
+use turso_core::types::{Order, TextInput, TextOutput, TextOutputFn, Type};
 use turso_core::{Connection, LimboError, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_DATETIME_FIELD_OVERFLOW, SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -79,15 +79,6 @@ impl DateTime {
         }
     }
 
-    fn read(self, connection: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
-        match self {
-            DateTime::Date => date_input(connection, text),
-            DateTime::Time => time_input(connection, text),
-            DateTime::Timestamp => timestamp_value(connection, text, DateTime::Timestamp),
-            DateTime::TimestampTz => timestamp_value(connection, text, DateTime::TimestampTz),
-        }
-    }
-
     fn output(self) -> TextOutputFn {
         match self {
             DateTime::Date => date_output,
@@ -114,6 +105,10 @@ impl Type for DateTime {
         "integer"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         let input: TextInput = match self {
             DateTime::Date => date_input,
@@ -130,15 +125,6 @@ impl Type for DateTime {
 
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn((*self).output()))
-    }
-
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(match self {
-            DateTime::Date => encode_date,
-            DateTime::Time => encode_time,
-            DateTime::Timestamp => encode_timestamp,
-            DateTime::TimestampTz => encode_timestamptz,
-        }))
     }
 
     fn order(&self) -> Order {
@@ -247,36 +233,6 @@ fn parse_error(error: DateTimeError, text: &str, kind: DateTime) -> turso_core::
             None,
         ),
     }
-}
-
-/// Text is read with the INPUT, and a number is the stored form.
-fn encode_value(kind: DateTime, value: &Value) -> Result<Value> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::Text(text) => kind.read(None, text.as_str()),
-        Value::Numeric(Numeric::Integer(_)) => Ok(value.clone()),
-        other => Err(sqlstate_error(
-            SQLSTATE_DATATYPE_MISMATCH,
-            format!("the value {other} is not of type {}", kind.type_name()),
-            None,
-        )),
-    }
-}
-
-fn encode_date(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_value(DateTime::Date, value)
-}
-
-fn encode_time(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_value(DateTime::Time, value)
-}
-
-fn encode_timestamp(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_value(DateTime::Timestamp, value)
-}
-
-fn encode_timestamptz(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_value(DateTime::TimestampTz, value)
 }
 
 /// The integer that a stored date, time or timestamp holds.
@@ -423,7 +379,7 @@ mod tests {
     use super::*;
 
     fn stored(kind: DateTime, text: &str) -> Result<i64, String> {
-        match kind.read(None, text) {
+        match kind.input().unwrap()(None, text) {
             Ok(Value::Numeric(Numeric::Integer(stored))) => Ok(stored),
             Ok(other) => Err(format!("not a stored number: {other}")),
             Err(error) => Err(error.to_string()),
@@ -480,7 +436,7 @@ mod tests {
 
     #[test]
     fn text_that_is_not_a_time_fails_as_in_postgresql() {
-        let sqlstate = |text: &str| match DateTime::Time.read(None, text) {
+        let sqlstate = |text: &str| match DateTime::Time.input().unwrap()(None, text) {
             Err(turso_core::LimboError::Dialect(error)) => error.code,
             other => panic!("{text}: {other:?}"),
         };
@@ -549,7 +505,7 @@ mod tests {
 
     #[test]
     fn text_that_is_not_a_date_fails_as_in_postgresql() {
-        let sqlstate = |text: &str, kind: DateTime| match kind.read(None, text) {
+        let sqlstate = |text: &str, kind: DateTime| match kind.input().unwrap()(None, text) {
             Err(turso_core::LimboError::Dialect(error)) => error.code,
             other => panic!("{text}: {other:?}"),
         };

@@ -1028,7 +1028,9 @@ fn call_for(
         .args
         .iter()
         .map(|arg| match arg {
-            OperatorArg::EncodableLiteral if ty.type_def.encode().is_some() => {
+            OperatorArg::EncodableLiteral
+                if ty.type_def.input.is_some() || ty.type_def.encode().is_some() =>
+            {
                 Some(Arc::clone(&ty.type_def))
             }
             _ => None,
@@ -1168,9 +1170,9 @@ fn emit_encode(
     dest_reg: usize,
     resolver: &Resolver,
 ) -> Result<()> {
-    if to.encode().is_none() {
+    if to.input.is_none() && to.encode().is_none() {
         return Err(LimboError::InternalError(format!(
-            "type {} has no ENCODE",
+            "type {} has no INPUT or ENCODE",
             to.display_name()
         )));
     }

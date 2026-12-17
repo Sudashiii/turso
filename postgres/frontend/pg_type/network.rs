@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use turso_core::ast;
 use turso_core::type_ordering::{OrderingDef, TypeOrdering};
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, TextOutputFn, Type};
+use turso_core::types::{Order, TextInput, TextOutput, TextOutputFn, Type};
 use turso_core::{Result, Value, ValueRef};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_BINARY_REPRESENTATION,
@@ -37,10 +37,6 @@ impl Network {
             Network::Cidr => "cidr",
         }
     }
-
-    fn is_cidr(self) -> bool {
-        matches!(self, Network::Cidr)
-    }
 }
 
 impl Type for Network {
@@ -59,6 +55,10 @@ impl Type for Network {
         "blob"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         let input: TextInput = match self {
             Network::Inet => |_, text| network_in(text, false),
@@ -73,13 +73,6 @@ impl Type for Network {
             Network::Cidr => |value| network_output(value, true),
         };
         Some(TextOutput::from_fn(output))
-    }
-
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(match self {
-            Network::Inet => |value, _| encode_network(Network::Inet, value),
-            Network::Cidr => |value, _| encode_network(Network::Cidr, value),
-        }))
     }
 
     fn order(&self) -> Order {
@@ -272,21 +265,6 @@ fn not_a_network(value: &Value) -> turso_core::LimboError {
         format!("the value {value} is not an inet or a cidr"),
         None,
     )
-}
-
-/// Text is read with the INPUT, and the bytes of an address are stored as
-/// they are.
-fn encode_network(kind: Network, value: &Value) -> Result<Value> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::Text(text) => network_in(text.as_str(), kind.is_cidr()),
-        Value::Blob(stored) if InetStruct::from_stored(stored).is_some() => Ok(value.clone()),
-        other => Err(sqlstate_error(
-            SQLSTATE_DATATYPE_MISMATCH,
-            format!("the value {other} is not of type {}", kind.type_name()),
-            None,
-        )),
-    }
 }
 
 static NETWORK_ORDERING: OrderingDef = OrderingDef {
@@ -1200,7 +1178,7 @@ mod tests {
     use super::*;
 
     fn stored(kind: Network, text: &str) -> Vec<u8> {
-        match network_in(text, kind.is_cidr()).unwrap() {
+        match kind.input().unwrap()(None, text).unwrap() {
             Value::Blob(stored) => stored.to_vec(),
             other => panic!("expected a blob, got {other:?}"),
         }
@@ -1209,7 +1187,7 @@ mod tests {
     fn output(kind: Network, text: &str) -> String {
         network_output(
             &Value::from_slice(&stored(kind, text)).unwrap(),
-            kind.is_cidr(),
+            matches!(kind, Network::Cidr),
         )
         .unwrap()
     }

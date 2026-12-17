@@ -470,6 +470,10 @@ pub struct TypeDef {
     /// `Schema::refuses_non_text_input`). False for a domain, user type and
     /// STRUCT or UNION; a domain takes the answer of the types under it.
     pub casts_to_numbers_and_booleans: bool,
+    /// Whether the base type alone loses the meaning of a stored value.
+    pub(crate) distinct_storage: bool,
+    /// The function that reads untyped text as a value of this type.
+    pub(crate) input: Option<crate::ast::FunctionId>,
     /// OUTPUT of the type (see `Type::output`). None for a domain, a user
     /// type and a STRUCT or UNION.
     pub output: Option<crate::types::TextOutput>,
@@ -574,7 +578,7 @@ impl TypeDef {
     /// A type with at most a COERCE check, such as varchar(n), is not, because its
     /// values stay what they were stored as.
     pub fn changes_stored_value(&self) -> bool {
-        self.is_struct() || self.is_union() || self.encode().is_some()
+        self.is_struct() || self.is_union() || self.distinct_storage || self.encode().is_some()
     }
 
     /// Returns the base type name.
@@ -790,6 +794,8 @@ impl TypeDef {
                     is_type_of_conditions: false,
                     is_pseudo: false,
                     casts_to_numbers_and_booleans: false,
+                    distinct_storage: false,
+                    input: None,
                     output: None,
                     subscript: None,
                     params_optional: false,
@@ -833,6 +839,8 @@ impl TypeDef {
                     is_type_of_conditions: false,
                     is_pseudo: false,
                     casts_to_numbers_and_booleans: false,
+                    distinct_storage: false,
+                    input: None,
                     output: None,
                     subscript: None,
                     params_optional: false,
@@ -870,6 +878,8 @@ impl TypeDef {
             is_type_of_conditions: ty.is_type_of_conditions(),
             is_pseudo: ty.is_pseudo(),
             casts_to_numbers_and_booleans: ty.casts_to_numbers_and_booleans(),
+            distinct_storage: ty.distinct_storage(),
+            input: None,
             output: ty.output(),
             subscript: ty.subscript(),
             params_optional: ty.params_optional(),
@@ -914,6 +924,8 @@ impl TypeDef {
             is_type_of_conditions: false,
             is_pseudo: false,
             casts_to_numbers_and_booleans: false,
+            distinct_storage: false,
+            input: None,
             output: None,
             subscript: None,
             params_optional: false,
@@ -1485,8 +1497,19 @@ impl SchemaBuilder {
     /// replaced type then names `ty` too: a dialect that defines `boolean`
     /// also defines `bool`, which core registered as an alias of its own
     /// `boolean`. A schema has at most one type of conditions.
-    pub fn builtin_type(mut self, ty: &dyn crate::types::Type) -> crate::Result<Self> {
-        let type_def = Arc::new(TypeDef::builtin(ty)?);
+    pub fn builtin_type(self, ty: &dyn crate::types::Type) -> crate::Result<Self> {
+        self.builtin_type_with_input(ty, None)
+    }
+
+    /// Install a built-in type with the input function from the dialect catalog.
+    pub fn builtin_type_with_input(
+        mut self,
+        ty: &dyn crate::types::Type,
+        input: Option<crate::ast::FunctionId>,
+    ) -> crate::Result<Self> {
+        let mut type_def = TypeDef::builtin(ty)?;
+        type_def.input = input;
+        let type_def = Arc::new(type_def);
         for name in std::iter::once(ty.name()).chain(ty.aliases().iter().copied()) {
             let Some(replaced) = self.schema.type_registry.builtin_get(&name.to_lowercase()) else {
                 continue;
@@ -2435,11 +2458,11 @@ impl Schema {
         if !dialect.text_input_types_refuse_other_kinds() {
             return Ok(false);
         }
-        let has_encode = resolved
+        let converts_input = resolved
             .chain
             .iter()
-            .any(|type_def| type_def.encode().is_some());
-        Ok(has_encode
+            .any(|type_def| type_def.distinct_storage || type_def.encode().is_some());
+        Ok(converts_input
             && matches!(
                 self.plain_input_type(resolved)?,
                 StrictType::Stores(crate::types::StorageClass::Text)

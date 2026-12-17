@@ -29,7 +29,7 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use turso_core::ast;
 use turso_core::type_ordering::{OrderingDef, TypeOrdering};
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type, ValueRef};
+use turso_core::types::{Order, TextInput, TextOutput, Type, ValueRef};
 use turso_core::{Result, Value};
 use turso_pg_parser::sqlstate::SQLSTATE_DATATYPE_MISMATCH;
 
@@ -131,16 +131,16 @@ impl Type for IntervalType {
         "blob"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         Some(|_, text| interval_input(text))
     }
 
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(interval_output))
-    }
-
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(encode_interval))
     }
 
     fn order(&self) -> Order {
@@ -151,20 +151,6 @@ impl Type for IntervalType {
 impl TypeCodec for IntervalType {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("interval")
-    }
-}
-
-/// Text is read with the INPUT, and a blob is the stored form.
-fn encode_interval(value: &Value, _params: &[Value]) -> Result<Value> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::Text(text) => interval_input(text.as_str()),
-        Value::Blob(_) => Interval::from_value(value).map(|_| value.clone()),
-        other => Err(sqlstate_error(
-            SQLSTATE_DATATYPE_MISMATCH,
-            format!("the value {other} is not of type interval"),
-            None,
-        )),
     }
 }
 

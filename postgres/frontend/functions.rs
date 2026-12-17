@@ -68,6 +68,7 @@ pub(crate) fn register_functions(options: OpenOptions) -> OpenOptions {
         false,
     ));
     let options = crate::pg_type::register_integer_operator_functions(options);
+    let options = crate::pg_type::register_input_functions(options);
     let options = crate::pg_type::register_integer_cast_functions(options);
     let options = crate::pg_type::register_integer_comparison_functions(options);
     let options = crate::pg_type::register_float_operator_functions(options);
@@ -2931,7 +2932,8 @@ pub(crate) fn validate_pg_input(
     // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal (see `Type::input`).
     let oid = ty.element_oid;
     let builtin = turso_pg_catalog::PgType::by_oid(oid as u32);
-    if builtin.is_some_and(|row| row.typtype != 'p' && crate::pg_type::codec(row).is_none()) {
+    let implementation = builtin.and_then(crate::pg_type::implementation);
+    if builtin.is_some_and(|row| row.typtype != 'p') && implementation.is_none() {
         return Err(sqlstate_error(
             SQLSTATE_FEATURE_NOT_SUPPORTED,
             format!("type \"{}\" is not supported", ty.written_name),
@@ -2949,25 +2951,20 @@ pub(crate) fn validate_pg_input(
             None,
         )
     };
-    let Some(typname) = builtin.map(|row| row.typname) else {
-        return Err(not_supported());
-    };
     if ty.array_dimensions > 0 {
         return Err(not_supported());
     }
-    let modifier = ty
-        .modifiers
-        .first()
-        .and_then(|modifier| usize::try_from(*modifier).ok());
-    if let Some(read) = type_input(oid) {
-        let error = input_error_of(read(Some(conn), input));
-        // FIXME(pg-catalog): An INPUT takes no type modifier, where PostgreSQL's input function takes the typmod, so the length of a varchar or bpchar is checked here, after the INPUT. An INPUT that takes the modifier replaces this.
-        if error.is_none() && (typname == "varchar" || typname == "bpchar") {
-            return Ok(hand_written_input_error(typname, modifier, input).flatten());
-        }
-        return Ok(error);
-    }
-    hand_written_input_error(typname, modifier, input).ok_or_else(not_supported)
+    let (target, codec) = implementation.ok_or_else(not_supported)?;
+    let read = codec.input().expect("a supported type has input");
+    let value = read(Some(conn), input);
+    let Some(typmod) = ty.typmod else {
+        return Ok(input_error_of(value));
+    };
+    // The input functions read the value without a modifier. Apply the
+    // same limits as an assignment, where truncation can be an error.
+    Ok(input_error_of(value.and_then(|value| {
+        target.apply_modifier(&value, typmod, false)
+    })))
 }
 
 /// What is wrong with `text` as input of the built-in type whose pg_type row
@@ -2977,10 +2974,7 @@ pub(crate) fn validate_pg_input(
 pub(crate) fn built_in_input_error(typname: &str, text: &str) -> Option<InputError> {
     let read = turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, typname)
         .and_then(|row| type_input(i64::from(row.oid)));
-    match read {
-        Some(read) => input_error_of(read(None, text)),
-        None => hand_written_input_error(typname, None, text).flatten(),
-    }
+    input_error_of(read?(None, text))
 }
 
 fn input_error_of(read: Result<Value>) -> Option<InputError> {
@@ -2992,82 +2986,6 @@ fn input_error_of(read: Result<Value>) -> Option<InputError> {
             SQLSTATE_INVALID_TEXT_REPRESENTATION.to_string(),
         )),
     }
-}
-
-/// FIXME(pg-catalog): This hand-codes the input function (typinput) of each built-in type that has no INPUT yet, by the name of its pg_type row. An arm goes away when its type gets an INPUT (see `type_input`).
-/// What is wrong with `input` as text of the built-in type `typname`, with
-/// the length `type_mod` when the type name gave one. The outer None is a
-/// type this function does not read.
-fn hand_written_input_error(
-    typname: &str,
-    type_mod: Option<usize>,
-    input: &str,
-) -> Option<Option<InputError>> {
-    let trimmed = input.trim();
-    Some(match typname {
-        "numeric" => match trimmed.parse::<f64>() {
-            Ok(v) if v.is_nan() || v.is_infinite() => Some((
-                format!("invalid input syntax for type numeric: \"{input}\""),
-                "22P02".to_string(),
-            )),
-            Ok(_) => None,
-            Err(_) => Some((
-                format!("invalid input syntax for type numeric: \"{input}\""),
-                "22P02".to_string(),
-            )),
-        },
-        "text" => None,
-        "varchar" => {
-            if let Some(max_len) = type_mod {
-                if trimmed.chars().count() > max_len {
-                    return Some(Some((
-                        format!("value too long for type character varying({max_len})"),
-                        "22001".to_string(),
-                    )));
-                }
-            }
-            None
-        }
-        "bpchar" => {
-            if let Some(max_len) = type_mod {
-                if trimmed.chars().count() > max_len {
-                    return Some(Some((
-                        format!("value too long for type character({max_len})"),
-                        "22001".to_string(),
-                    )));
-                }
-            }
-            None
-        }
-        "json" | "jsonb" => {
-            if is_valid_json(trimmed) {
-                None
-            } else {
-                let type_label = if typname == "jsonb" { "jsonb" } else { "json" };
-                Some((
-                    format!("invalid input syntax for type {type_label}: \"{input}\""),
-                    "22P02".to_string(),
-                ))
-            }
-        }
-        "bytea" => {
-            // Accept \x hex format
-            if let Some(hex) = trimmed.strip_prefix("\\x") {
-                if hex.len() % 2 == 0 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                    None
-                } else {
-                    Some((
-                        format!("invalid input syntax for type bytea: \"{input}\""),
-                        "22P02".to_string(),
-                    ))
-                }
-            } else {
-                // Plain text is valid bytea input (escape format)
-                None
-            }
-        }
-        _ => return None,
-    })
 }
 
 /// The value of a PostgreSQL boolean literal such as 'yes', ' off' or 'tr',
@@ -3094,62 +3012,6 @@ pub(crate) fn parse_bool(text: &str) -> Option<bool> {
     } else {
         None
     }
-}
-
-/// Minimal JSON validation without requiring serde_json.
-fn is_valid_json(s: &str) -> bool {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    // Quick structural check: must start with {, [, ", digit, true, false, or null
-    let first = trimmed.as_bytes()[0];
-    match first {
-        b'{' => trimmed.ends_with('}') && validate_json_braces(trimmed),
-        b'[' => trimmed.ends_with(']') && validate_json_braces(trimmed),
-        b'"' => trimmed.len() >= 2 && trimmed.ends_with('"'),
-        b't' => trimmed == "true",
-        b'f' => trimmed == "false",
-        b'n' => trimmed == "null",
-        b'0'..=b'9' | b'-' => trimmed.parse::<f64>().is_ok(),
-        _ => false,
-    }
-}
-
-/// Check that braces/brackets are balanced in a JSON string.
-fn validate_json_braces(s: &str) -> bool {
-    let mut stack = Vec::new();
-    let mut in_string = false;
-    let mut escape = false;
-
-    for ch in s.chars() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        if ch == '\\' && in_string {
-            escape = true;
-            continue;
-        }
-        if ch == '"' {
-            in_string = !in_string;
-            continue;
-        }
-        if in_string {
-            continue;
-        }
-        match ch {
-            '{' => stack.push('}'),
-            '[' => stack.push(']'),
-            '}' | ']' => {
-                if stack.pop() != Some(ch) {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    stack.is_empty() && !in_string
 }
 
 #[cfg(test)]

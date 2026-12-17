@@ -3,7 +3,7 @@
 use super::{is_c_space, FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
+use turso_core::types::{Order, TextInput, TextOutput, Type};
 use turso_core::{Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION,
@@ -25,20 +25,6 @@ impl MacAddress {
             MacAddress::Eight => "macaddr8",
         }
     }
-
-    fn length(self) -> usize {
-        match self {
-            MacAddress::Six => 6,
-            MacAddress::Eight => 8,
-        }
-    }
-
-    fn read(self, text: &str) -> Result<Value> {
-        match self {
-            MacAddress::Six => macaddr_input(text),
-            MacAddress::Eight => macaddr8_input(text),
-        }
-    }
 }
 
 impl Type for MacAddress {
@@ -57,6 +43,10 @@ impl Type for MacAddress {
         "blob"
     }
 
+    fn distinct_storage(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> Option<TextInput> {
         let input: TextInput = match self {
             MacAddress::Six => |_, text| macaddr_input(text),
@@ -67,13 +57,6 @@ impl Type for MacAddress {
 
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(mac_address_output))
-    }
-
-    fn encode(&self) -> Option<Conversion> {
-        Some(Conversion::Function(match self {
-            MacAddress::Six => encode_macaddr,
-            MacAddress::Eight => encode_macaddr8,
-        }))
     }
 
     fn order(&self) -> Order {
@@ -109,29 +92,6 @@ fn macaddr8_input(text: &str) -> Result<Value> {
         Some(bytes) => Ok(Value::from_slice(&bytes)?),
         None => Err(invalid_syntax("macaddr8", text)),
     }
-}
-
-/// Text is read with the INPUT, and the bytes of an address are stored as
-/// they are.
-fn encode_address(kind: MacAddress, value: &Value) -> Result<Value> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        Value::Text(text) => kind.read(text.as_str()),
-        Value::Blob(bytes) if bytes.len() == kind.length() => Ok(value.clone()),
-        other => Err(sqlstate_error(
-            SQLSTATE_DATATYPE_MISMATCH,
-            format!("the value {other} is not of type {}", kind.type_name()),
-            None,
-        )),
-    }
-}
-
-fn encode_macaddr(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_address(MacAddress::Six, value)
-}
-
-fn encode_macaddr8(value: &Value, _params: &[Value]) -> Result<Value> {
-    encode_address(MacAddress::Eight, value)
 }
 
 /// The text `08:00:2b:01:02:03` of the bytes of a MAC address, as
@@ -465,16 +425,12 @@ mod tests {
     }
 
     #[test]
-    fn encode_reads_text_and_keeps_the_bytes_of_an_address() {
+    fn input_reads_the_bytes_of_an_address() {
+        let read = MacAddress::Six.input().unwrap();
         let six = Value::from_slice(&[0x08, 0x00, 0x2b, 0x01, 0x02, 0x03]).unwrap();
-        assert_eq!(
-            encode_macaddr(&Value::from_text("08002b010203".to_owned()), &[]).unwrap(),
-            six
-        );
-        assert_eq!(encode_macaddr(&six, &[]).unwrap(), six);
-        assert!(encode_macaddr8(&six, &[]).is_err());
-        assert!(encode_macaddr(&Value::from_i64(5), &[]).is_err());
-        assert_eq!(encode_macaddr(&Value::Null, &[]).unwrap(), Value::Null);
+        assert_eq!(read(None, "08002b010203").unwrap(), six);
+        assert!(read(None, "08:00:2b:ff:fe:01:02:03").is_err());
+        assert!(read(None, "5").is_err());
     }
 
     #[test]
