@@ -46,6 +46,15 @@ impl TxMode {
     }
 }
 
+/// How [`Operation::CheckForeignKeys`] looks for child rows without a parent row.
+#[derive(Debug, Clone, Copy)]
+pub enum ForeignKeyCheck {
+    /// `PRAGMA foreign_key_check`.
+    Pragma,
+    /// A query that looks up the parent keys of each child row.
+    ParentLookup,
+}
+
 /// An operation that can be executed on the database.
 /// Operations are produced by workloads and contain all data needed for execution.
 #[derive(Debug, Clone)]
@@ -169,10 +178,9 @@ pub enum Operation {
     /// A write to `scan_sim` with `RETURNING id`. A statement writes a row at most once,
     /// so an ID must not come back twice.
     WriteScanSim { sql: String },
-    /// Return the child rows of the foreign key tables whose parent row does not exist, with
-    /// `PRAGMA foreign_key_check` if `pragma` is true, and otherwise with a query that looks up
-    /// each parent key. The result must be empty.
-    CheckForeignKeys { pragma: bool },
+    /// Return the child rows of the foreign key tables whose parent row does not exist. The
+    /// result must be empty.
+    CheckForeignKeys { check: ForeignKeyCheck },
 }
 pub type OpResult = Result<Vec<Vec<Value>>, LimboError>;
 /// Context passed to Operation::start_op and Operation::finish_op.
@@ -374,8 +382,12 @@ impl Operation {
                 )
             }
             Operation::WriteScanSim { sql } => sql.clone(),
-            Operation::CheckForeignKeys { pragma: true } => "PRAGMA foreign_key_check".to_string(),
-            Operation::CheckForeignKeys { pragma: false } => {
+            Operation::CheckForeignKeys {
+                check: ForeignKeyCheck::Pragma,
+            } => "PRAGMA foreign_key_check".to_string(),
+            Operation::CheckForeignKeys {
+                check: ForeignKeyCheck::ParentLookup,
+            } => {
                 let parent = crate::workloads::FK_SIM_PARENT;
                 [
                     crate::workloads::FK_SIM_CASCADE_CHILD,
@@ -643,8 +655,8 @@ mod tests {
             .execute("INSERT INTO fk_child_set_null VALUES (1, NULL, 'k2', 0), (2, 3, NULL, 0)")
             .unwrap();
 
-        for pragma in [true, false] {
-            let sql = Operation::CheckForeignKeys { pragma }.sql();
+        for check in [ForeignKeyCheck::Pragma, ForeignKeyCheck::ParentLookup] {
+            let sql = Operation::CheckForeignKeys { check }.sql();
             let mut statement = connection.prepare(&sql).unwrap();
             let mut orphans = 0;
             statement

@@ -16,7 +16,7 @@ use sql_generation::{
 };
 
 use crate::elle::{ELLE_LIST_APPEND_KEY_COUNT, ELLE_RW_REGISTER_KEY_COUNT, elle_key_name};
-use crate::operations::{Operation, TxMode};
+use crate::operations::{ForeignKeyCheck, Operation, TxMode};
 use crate::{FiberState, SimulatorState};
 
 /// Context passed to workloads for generating operations.
@@ -1296,9 +1296,12 @@ pub struct ForeignKeyCheckWorkload;
 
 impl Workload for ForeignKeyCheckWorkload {
     fn generate(&self, _ctx: &WorkloadContext, rng: &mut ChaCha8Rng) -> Option<Operation> {
-        Some(Operation::CheckForeignKeys {
-            pragma: rng.random_bool(0.5),
-        })
+        let check = if rng.random_bool(0.5) {
+            ForeignKeyCheck::Pragma
+        } else {
+            ForeignKeyCheck::ParentLookup
+        };
+        Some(Operation::CheckForeignKeys { check })
     }
 
     fn checks_results(&self) -> bool {
@@ -1489,8 +1492,8 @@ mod tests {
             )) > 0;
         }
         assert!(children_seen, "no write made a child row with a parent row");
-        for pragma in [true, false] {
-            let sql = Operation::CheckForeignKeys { pragma }.sql();
+        for check in [ForeignKeyCheck::Pragma, ForeignKeyCheck::ParentLookup] {
+            let sql = Operation::CheckForeignKeys { check }.sql();
             assert_eq!(count(&sql), 0, "{sql}");
         }
     }
