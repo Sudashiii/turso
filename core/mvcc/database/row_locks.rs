@@ -35,9 +35,11 @@ use crate::sync::{Arc, Mutex};
 use crate::{turso_assert_eq, LimboError, Result};
 use std::ops::Bound;
 
-/// The strength of a row lock. The names and the conflicts are the ones of the
-/// PostgreSQL row lock modes, so that `SELECT ... FOR KEY SHARE` and the other
-/// locking clauses can add the stronger modes.
+/// The strength of a row lock. The names are the ones of the PostgreSQL row
+/// lock modes, so that `SELECT ... FOR KEY SHARE` and the other locking clauses
+/// can add the stronger modes. A lock covers one version chain, so the key of
+/// a row is its rowid, or the whole index entry, rowid included, where
+/// PostgreSQL counts the columns of every unique index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowLockMode {
     /// Keeps the key of the row. Another transaction may change other columns

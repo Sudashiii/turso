@@ -190,7 +190,7 @@ This provides **snapshot isolation**: each transaction sees a consistent view of
 
 Snapshot isolation does not stop write skew in general: two transactions that each read a row that the other one changes, and write different rows, can both commit.
 
-Foreign key checks are protected against it when `PRAGMA foreign_keys = ON`. When the check of a child row finds its parent row, it locks the parent key. The lock conflicts with a transaction that deletes the parent row or changes its key. It does not conflict with another child row of the same parent, or with a change of other columns of the parent row. So of these two transactions, one fails with a row lock conflict:
+Foreign key checks are protected against it when `PRAGMA foreign_keys = ON`. When the check of a child row finds its parent row, it locks the parent key. The lock conflicts with a transaction that deletes the parent row or changes its key. When the foreign key references a `UNIQUE` key of the parent, a change of the parent's rowid, for example by `INSERT OR REPLACE`, also conflicts. The lock does not conflict with another child row of the same parent, or with a change of other columns of the parent row. So of these two transactions, one fails with a row lock conflict:
 
 - Transaction A deletes a parent row, or changes its key.
 - Transaction B inserts a child row of it, or changes a child row to point to it.
