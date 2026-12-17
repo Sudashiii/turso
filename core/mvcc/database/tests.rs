@@ -4255,7 +4255,7 @@ fn row_lock_gc_keeps_a_lock_committed_after_an_idle_horizon_sample() {
 
     assert!(db.mvcc_store.delete(deleter, parent).unwrap());
     assert!(matches!(
-        commit_tx(db.mvcc_store.clone(), &deleter_conn, deleter),
+        commit_tx(db.mvcc_store, &deleter_conn, deleter),
         Err(LimboError::RowLockConflict)
     ));
 }
