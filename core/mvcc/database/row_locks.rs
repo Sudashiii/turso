@@ -325,9 +325,14 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
     fn other_tx_wins(&self, tx: &Transaction<A>, other_id: TxID, end_ts: u64) -> bool {
         match lookup_tx_state(&self.txs, &self.finalized_tx_states, other_id) {
             Some(TransactionState::Committed(commit_ts)) => commit_ts > tx.begin_ts,
-            // The lower commit timestamp wins. `tx` is preparing already, so a
-            // transaction with a higher one sees `tx` when it validates.
-            Some(TransactionState::Preparing(other_end_ts)) => other_end_ts < end_ts,
+            // A transaction preparing at or before `tx.begin_ts` is already in
+            // `tx`'s snapshot via speculative reads/ignores and commit
+            // dependencies. Otherwise the lower commit timestamp wins: `tx` is
+            // preparing already, so a transaction with a higher one sees `tx`
+            // when it validates.
+            Some(TransactionState::Preparing(other_end_ts)) => {
+                other_end_ts > tx.begin_ts && other_end_ts < end_ts
+            }
             // An active transaction sees `tx` when it validates.
             Some(TransactionState::Active) => false,
             Some(TransactionState::Aborted) | Some(TransactionState::Terminated) => false,

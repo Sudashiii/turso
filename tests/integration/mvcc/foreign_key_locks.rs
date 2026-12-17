@@ -526,3 +526,45 @@ fn of_two_preparing_transactions_the_one_with_the_later_commit_timestamp_fails()
         );
     }
 }
+
+#[test]
+fn cascading_parent_delete_after_preparing_child_insert_commits_without_conflict() {
+    let db = parents_and_children("ON DELETE CASCADE");
+    let child_writer = begin(&db);
+    child_writer
+        .execute("INSERT INTO child VALUES (20, 2, NULL)")
+        .unwrap();
+
+    // Pause the child writer in Preparing(end_ts) before it validates or
+    // rewrites its row locks to its commit timestamp.
+    child_writer.set_yield_injector(Some(FixedYieldInjector::new([
+        CommitYieldPoint::CommitValidation.point(),
+    ])));
+    let mut child_commit = child_writer.prepare("COMMIT").unwrap();
+    assert!(matches!(child_commit.step().unwrap(), StepResult::Yield));
+
+    // A deleter that begins after the child writer's commit timestamp
+    // speculatively sees child 20, cascades its delete, and registers a commit
+    // dependency on the child writer. Its validation must not report a spurious
+    // row lock conflict against the preparing child writer.
+    let parent_deleter = begin(&db);
+    parent_deleter
+        .execute("DELETE FROM parent WHERE id = 2")
+        .unwrap();
+    let mut parent_commit = parent_deleter.prepare("COMMIT").unwrap();
+    let step = parent_commit.step();
+    assert!(
+        matches!(step, Ok(StepResult::Yield)),
+        "parent deleter should wait for its commit dependency instead of conflicting, got {step:?}"
+    );
+
+    step_until_done(&mut child_commit).unwrap();
+    drop(child_commit);
+    child_writer.set_yield_injector(None);
+
+    step_until_done(&mut parent_commit).unwrap();
+    drop(parent_commit);
+    assert_eq!(orphans(&db), Vec::<i64>::new());
+    assert_eq!(count(&db, "SELECT count(*) FROM parent WHERE id = 2"), 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM child WHERE id = 20"), 0);
+}
