@@ -273,6 +273,53 @@ fn child_inserts_of_the_same_parent_do_not_conflict() {
 }
 
 #[test]
+fn rows_that_the_transaction_wrote_are_not_locked() {
+    let db = parents_and_children("");
+    // An older snapshot keeps every lock that a later commit leaves.
+    let _older = begin(&db);
+    let store = db.get_mvcc_store();
+    let locked_before = store.debug_gc_snapshot().locked_rows;
+
+    let writer = connect(&db);
+    writer.execute("BEGIN CONCURRENT").unwrap();
+    writer
+        .execute("INSERT INTO parent VALUES (3, 'c', 'three')")
+        .unwrap();
+    writer
+        .execute("INSERT INTO child VALUES (30, 3, 'c'), (31, 3, 'c')")
+        .unwrap();
+    writer.execute("COMMIT").unwrap();
+
+    assert_eq!(store.debug_gc_snapshot().locked_rows, locked_before);
+}
+
+#[test]
+fn child_insert_under_a_parent_that_the_transaction_updated_conflicts_with_an_older_parent_delete()
+{
+    let db = parents_and_children("");
+    let parent_deleter = begin(&db);
+    // The child insert takes no lock on parent 2, which its own UPDATE wrote.
+    let child_writer = connect(&db);
+    child_writer.execute("BEGIN CONCURRENT").unwrap();
+    child_writer
+        .execute("UPDATE parent SET name = 'zwei' WHERE id = 2")
+        .unwrap();
+    child_writer
+        .execute("INSERT INTO child VALUES (20, 2, NULL)")
+        .unwrap();
+    child_writer.execute("COMMIT").unwrap();
+
+    let result = parent_deleter
+        .execute("DELETE FROM parent WHERE id = 2")
+        .and_then(|()| parent_deleter.execute("COMMIT"));
+    assert!(
+        matches!(result, Err(LimboError::WriteWriteConflict)),
+        "expected WriteWriteConflict, got {result:?}"
+    );
+    assert_eq!(orphans(&db), Vec::<i64>::new());
+}
+
+#[test]
 fn rolled_back_child_insert_does_not_block_a_parent_delete() {
     let db = parents_and_children("");
     let child_writer = begin(&db);

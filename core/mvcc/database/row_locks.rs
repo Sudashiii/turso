@@ -154,8 +154,25 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             .ok_or_else(|| LimboError::NoSuchTransactionID(tx_id.to_string()))?;
         let tx = tx.value();
         turso_assert_eq!(tx.state, TransactionState::Active);
+        // Rows of a child table often come in runs of one parent. Commit checks
+        // the held lock again, so a repeat needs no check now.
+        if tx
+            .row_locks
+            .lock()
+            .last()
+            .is_some_and(|held| held.id == id && held.mode == mode)
+        {
+            return Ok(());
+        }
         if let Some(versions) = self.version_chain_of(&id) {
-            if self.lock_conflicts_with_chain(tx, &versions.read(), mode, None) {
+            let versions = versions.read();
+            // A row that the transaction wrote needs no lock. No other
+            // transaction sees a row that it inserted, and a write of another
+            // transaction to a row that it updated is a write-write conflict.
+            if chain_write_of(&versions, TxTimestampOrID::TxID(tx_id)) == ChainWrite::Replace {
+                return Ok(());
+            }
+            if self.lock_conflicts_with_chain(tx, &versions, mode, None) {
                 tracing::debug!(
                     "lock_row: tx {tx_id} cannot lock {id:?} in {mode:?}: a committed writer removed it"
                 );
@@ -163,7 +180,8 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             }
         }
         // Reserve room first, so that a failed allocation leaves the lock in
-        // neither list. The connection of `tx` is the only user of its list.
+        // neither list. Only the connection of `tx` adds to its list, and only
+        // while `tx` is active.
         tx.row_locks
             .lock()
             .try_reserve(1)

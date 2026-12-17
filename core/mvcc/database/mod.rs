@@ -1292,7 +1292,9 @@ pub struct Transaction<A: RowVersionAllocator = TursoAllocator> {
     /// The transaction write set. Only writer is the [Transaction]'s own connection.
     write_set: Mutex<WriteSet<A>>,
     /// The row locks that the transaction took, in the order it took them. Only
-    /// the connection of the transaction uses this list.
+    /// the connection of the transaction adds to it, while the transaction is
+    /// active. The leader of a group commit can rewrite the locks of a waiter
+    /// that it abandoned.
     row_locks: Mutex<Vec<HeldRowLock>>,
     /// The transaction header.
     header: RwLock<DatabaseHeader>,
@@ -7153,6 +7155,9 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             // savepoint keeps a copy of the database header, so the room for the
             // savepoints of a statement is about 1 KiB.
             drop(std::mem::take(&mut *tx.savepoint_stack.write()));
+            // `drain` keeps the room of the list of row locks, about 40 bytes
+            // per locked row, so free it too.
+            drop(std::mem::take(&mut *tx.row_locks.lock()));
             if held_checkpoint_read {
                 self.blocking_checkpoint_lock.unlock();
             }
