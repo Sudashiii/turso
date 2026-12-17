@@ -30,7 +30,7 @@ use crate::util::{
 };
 use crate::vdbe::insn::{Insn, Subprogram};
 use crate::vdbe::BranchOffset;
-use crate::{bail_parse_error, Dialect, QueryMode, Result};
+use crate::{bail_error, Dialect, QueryMode, Result};
 use std::cell::RefCell;
 use std::num::NonZero;
 
@@ -332,7 +332,8 @@ impl TriggerSubprogramContext<'_> {
                     *e = parameter_from_index(param_alloc.param(row, None), None);
                     return Ok(());
                 }
-                bail_parse_error!(
+                bail_error!(
+                    UndefinedColumn,
                     "no such column: {}.{}",
                     normalize_ident(rules, ns.as_str()),
                     normalize_ident(rules, col.as_str())
@@ -646,7 +647,7 @@ pub(crate) fn assigned_column<'a>(
     column: &ast::Name,
 ) -> Result<(usize, &'a Column)> {
     let Some(found) = table.get_column(column.as_str()) else {
-        bail_parse_error!("no such column: NEW.{}", column.as_str());
+        bail_error!(UndefinedColumn, "no such column: NEW.{}", column.as_str());
     };
     Ok(found)
 }
@@ -1149,7 +1150,8 @@ fn rewrite_trigger_expr_single_for_when_clause(
                     .iter()
                     .any(|s| crate::schema::ident::same(table.name.rules(), s, name.as_str()))
             {
-                crate::bail_parse_error!(
+                crate::bail_error!(
+                    UndefinedColumn,
                     "no such column: {}",
                     normalize_ident(table.name.rules(), name.as_str())
                 );
@@ -1193,7 +1195,8 @@ fn rewrite_trigger_expr_single_for_when_clause(
                     *expr = Expr::register(rowid_register);
                     return Ok(());
                 }
-                bail_parse_error!(
+                bail_error!(
+                    UndefinedColumn,
                     "no such column in {}: {}",
                     row.name(),
                     normalize_ident(rules, col.as_str())
@@ -1201,7 +1204,8 @@ fn rewrite_trigger_expr_single_for_when_clause(
             }
 
             if !allow_non_trigger_qualified {
-                bail_parse_error!(
+                bail_error!(
+                    UndefinedColumn,
                     "no such column: {}.{}",
                     normalize_ident(rules, ns.as_str()),
                     normalize_ident(rules, col.as_str())

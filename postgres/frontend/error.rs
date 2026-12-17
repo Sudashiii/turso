@@ -553,11 +553,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_DUPLICATE_TABLE
     } else if msg.starts_with("role \"") && msg.ends_with("\" already exists") {
         SQLSTATE_DUPLICATE_OBJECT
-    } else if msg.contains("no such column")
-        || msg.contains("column not found")
-        || msg.starts_with("cannot join using column ")
-    {
-        SQLSTATE_UNDEFINED_COLUMN
     } else if msg.contains("no such function") || msg.contains("no such window") {
         SQLSTATE_UNDEFINED_FUNCTION
     } else if msg.starts_with("cannot cast type ") {
@@ -600,8 +595,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_WRONG_OBJECT_TYPE
     } else if msg.starts_with("cannot change ownership of identity sequence") {
         SQLSTATE_FEATURE_NOT_SUPPORTED
-    } else if msg.starts_with("column \"") && msg.ends_with("\" does not exist") {
-        SQLSTATE_UNDEFINED_COLUMN
     } else if msg.starts_with("function ") && msg.ends_with(" does not exist") {
         SQLSTATE_UNDEFINED_FUNCTION
     } else if msg.starts_with("there is no parameter $") {
@@ -856,11 +849,6 @@ mod tests {
     #[test]
     fn parse_errors_classify_by_message() {
         for (msg, code) in [
-            ("no such column: c", SQLSTATE_UNDEFINED_COLUMN),
-            (
-                "cannot join using column c - column not present in both tables",
-                SQLSTATE_UNDEFINED_COLUMN,
-            ),
             ("no such function: f", SQLSTATE_UNDEFINED_FUNCTION),
             ("table t already exists", SQLSTATE_DUPLICATE_TABLE),
             ("type t already exists", SQLSTATE_DUPLICATE_OBJECT),
@@ -910,11 +898,6 @@ mod tests {
                 "cannot change ownership of identity sequence",
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
             ),
-            (
-                "column \"c\" of relation \"t\" does not exist",
-                SQLSTATE_UNDEFINED_COLUMN,
-            ),
-            ("column \"c\" does not exist", SQLSTATE_UNDEFINED_COLUMN),
             ("function f does not exist", SQLSTATE_UNDEFINED_FUNCTION),
             ("there is no parameter $1", SQLSTATE_UNDEFINED_PARAMETER),
             (
@@ -948,10 +931,6 @@ mod tests {
             (
                 "view no such function already exists",
                 SQLSTATE_DUPLICATE_TABLE,
-            ),
-            (
-                "table plain has no column named no such column already exists",
-                SQLSTATE_UNDEFINED_COLUMN,
             ),
             ("malformed JSON", SQLSTATE_INVALID_TEXT_REPRESENTATION),
             (

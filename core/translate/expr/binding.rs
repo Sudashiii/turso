@@ -216,7 +216,7 @@ impl SelfReference {
     /// expression cannot name it, as SQLite's lookupName does.
     fn refuse_qualified(self, column: QualifiedMatch, name: &str) -> Result<()> {
         if !self.names_rowid() && matches!(column, QualifiedMatch::RowId) {
-            crate::bail_parse_error!("no such column: {name}");
+            crate::bail_error!(UndefinedColumn, "no such column: {name}");
         }
         Ok(())
     }
@@ -382,7 +382,7 @@ pub(super) fn resolve_qualified_on_ref(
         Table::BTree(btree) => {
             if parse_row_id(normalized_id, internal_id, || false)?.is_some() {
                 if !btree.has_rowid {
-                    crate::bail_parse_error!("no such column: {}", normalized_id);
+                    crate::bail_error!(UndefinedColumn, "no such column: {}", normalized_id);
                 }
                 return Ok(Some(QualifiedMatch::RowId));
             }
@@ -1563,7 +1563,7 @@ fn bind_id(
     };
     crate::stack::trace_stack!("bind_id");
     let Some(referenced_tables) = referenced_tables else {
-        crate::bail_parse_error!("no such column: {}", id.as_str());
+        crate::bail_error!(UndefinedColumn, "no such column: {}", id.as_str());
     };
     let normalized_id = normalize_ident(resolver.schema().ident_rules(), id.as_str());
 
@@ -1596,7 +1596,7 @@ fn bind_id(
                     })?
                 {
                     if !btree.has_rowid {
-                        crate::bail_parse_error!("no such column: {}", id.as_str());
+                        crate::bail_error!(UndefinedColumn, "no such column: {}", id.as_str());
                     }
                     referenced_tables.select_rowid(joined_tables[0].internal_id);
                     *expr = row_id_expr;
@@ -1709,7 +1709,7 @@ fn bind_id(
         *expr = Expr::Literal(ast::Literal::String(id.as_literal()));
         Ok(WalkControl::Continue)
     } else {
-        crate::bail_parse_error!("no such column: {}", id.as_str())
+        crate::bail_error!(UndefinedColumn, "no such column: {}", id.as_str())
     }
 }
 
@@ -1730,7 +1730,12 @@ fn bind_qualified(
     // not hide a matching column in an outer scope.
     tracing::debug!("bind_and_rewrite_expr({:?}, {:?})", tbl, id);
     let Some(referenced_tables) = referenced_tables else {
-        crate::bail_parse_error!("no such column: {}.{}", tbl.as_str(), id.as_str());
+        crate::bail_error!(
+            UndefinedColumn,
+            "no such column: {}.{}",
+            tbl.as_str(),
+            id.as_str()
+        );
     };
     let normalized_table_name = normalize_ident(resolver.schema().ident_rules(), tbl.as_str());
     let normalized_id = normalize_ident(resolver.schema().ident_rules(), id.as_str());
@@ -1783,7 +1788,12 @@ fn bind_qualified(
         {
             crate::bail_error!(UndefinedTable, "no such table: {}", normalized_table_name);
         }
-        crate::bail_parse_error!("no such column: {}.{}", tbl.as_str(), id.as_str());
+        crate::bail_error!(
+            UndefinedColumn,
+            "no such column: {}.{}",
+            tbl.as_str(),
+            id.as_str()
+        );
     }
     match qualified_match {
         QualifiedNameMatch::Found(table_id, column) => {
@@ -1796,7 +1806,12 @@ fn bind_qualified(
             crate::bail_parse_error!("ambiguous column name: {}.{}", tbl.as_str(), id.as_str())
         }
         QualifiedNameMatch::NoColumn => {
-            crate::bail_parse_error!("no such column: {}.{}", tbl.as_str(), id.as_str())
+            crate::bail_error!(
+                UndefinedColumn,
+                "no such column: {}.{}",
+                tbl.as_str(),
+                id.as_str()
+            )
         }
         QualifiedNameMatch::NoTable => unreachable!("handled above"),
     }
@@ -1825,7 +1840,8 @@ fn bind_doubly_qualified(
     let db_name_clone = db_name.clone();
 
     let Some(referenced_tables) = referenced_tables else {
-        crate::bail_parse_error!(
+        crate::bail_error!(
+            UndefinedColumn,
             "no such column: {}.{}.{}",
             db_name_str,
             tbl_name_str,
@@ -1871,7 +1887,8 @@ fn bind_doubly_qualified(
                 return Ok(WalkControl::Continue);
             }
             QualifiedNameMatch::Found(..) | QualifiedNameMatch::NoColumn => {
-                crate::bail_parse_error!(
+                crate::bail_error!(
+                    UndefinedColumn,
                     "no such column: {}.{}.{}",
                     db_name_str,
                     tbl_name_str,
@@ -1993,7 +2010,7 @@ fn bind_doubly_qualified(
             *expr = nested_expr;
             referenced_tables.mark_column_used(tbl_id, col_idx);
         } else {
-            return Err(LimboError::ParseError(format!(
+            return Err(LimboError::UndefinedColumn(format!(
                 "no such column: {db_name_str}.{tbl_name_str}.{col_name_str}"
             )));
         }
@@ -3214,7 +3231,7 @@ fn outer_result_column_value(
         Ok(WalkControl::Continue)
     })?;
     if !can_compute {
-        crate::bail_parse_error!("no such column: {}", column_name);
+        crate::bail_error!(UndefinedColumn, "no such column: {}", column_name);
     }
     // An alias of an enclosing query can stand for that query's rowid.
     for table in rowids {
