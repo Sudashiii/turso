@@ -1187,6 +1187,7 @@ pub(crate) fn check_expr_collation(expr: &Expr, context: &ExprContext<'_, '_>) -
         | Expr::Parenthesized(_)
         | Expr::Qualified(..)
         | Expr::Raise(..)
+        | Expr::InvalidParameterValue(_)
         | Expr::Register { .. }
         | Expr::AggregateOfEnclosingQuery { .. }
         | Expr::RowId { .. }
@@ -1727,7 +1728,8 @@ fn for_each_operand<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr)) {
         | Expr::Qualified(..)
         | Expr::Subquery(_)
         | Expr::Parameter(_)
-        | Expr::Default => {}
+        | Expr::Default
+        | Expr::InvalidParameterValue(_) => {}
     }
 }
 
