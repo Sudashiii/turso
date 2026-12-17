@@ -224,14 +224,6 @@ impl Type for IntegerType {
         }
     }
 
-    fn aliases(&self) -> &[&str] {
-        match self {
-            IntegerType::Int2 => &["int2"],
-            IntegerType::Int4 => &[],
-            IntegerType::Int8 => &["int8"],
-        }
-    }
-
     fn params(&self) -> Vec<ast::TypeParam> {
         vec![ast::TypeParam {
             name: "value".to_string(),

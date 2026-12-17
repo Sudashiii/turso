@@ -1,6 +1,6 @@
 //! Applies the casts of casts.rs to the expressions of a statement.
 //!
-//! FIXME(pg-catalog): This file is temporary. An expression does not carry its type, so this file reads the type of a cast operand from the type core gives it, which for a type that is not registered is only a name (`cast_rule`, `named_cast_type`), and it has no way to convert a value where the cast is but to rewrite the expression into a call of the function `pg_cast` (`conversion_call`). Once text is a registered type and the expression tree is typed, the engine asks the target type for the cast with the source type in hand, calls `resolve` and `convert` of casts.rs itself, and this file goes away.
+//! FIXME(pg-catalog): This file is temporary. An expression does not carry its type, so this file reads the type of a cast operand from the type core gives it, which for a type that is not registered is only a name (`cast_rule`), and it has no way to convert a value where the cast is but to rewrite the expression into a call of the function `pg_cast` (`conversion_call`). Once text is a registered type and the expression tree is typed, the engine asks the target type for the cast with the source type in hand, calls `resolve` and `convert` of casts.rs itself, and this file goes away.
 
 mod arrays;
 
@@ -194,8 +194,7 @@ pub(crate) fn type_in_message(ty: &TypeRef) -> String {
         TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
             turso_pg_parser::quote_identifier(type_def.display_name())
         }
-        _ => crate::catalog::pg_type_oid(ty.name())
-            .map_or_else(|| ty.name().to_string(), |oid| format_type(oid, None)),
+        _ => builtin_oid(ty).map_or_else(|| ty.name().to_string(), |oid| format_type(oid, None)),
     };
     // PostgreSQL writes one pair of brackets for an array type of any number
     // of dimensions.
@@ -236,13 +235,10 @@ pub(crate) fn check_column_default(
     if resolve(cast.source, cast.target, cast.context).is_ok() {
         return Ok(());
     }
-    let type_oid = |name: &str| {
-        crate::catalog::pg_type_oid(name).expect("a type with casts has a pg_type oid")
-    };
     Err(default_type_mismatch(
         column_name,
         &type_in_message(column_type),
-        &format_type(type_oid(cast.source.name()), None),
+        &format_type(cast.source.oid(), None),
     ))
 }
 
@@ -317,8 +313,9 @@ fn type_without_boolean_cast(source: &CastSource) -> Option<String> {
         TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
             type_def.display_name().to_string()
         }
-        _ if ty.array_dimensions > 0 => crate::catalog::pg_type_oid(ty.name())
-            .map_or_else(|| ty.name().to_string(), |oid| format_type(oid, None)),
+        _ if ty.array_dimensions > 0 => {
+            builtin_oid(ty).map_or_else(|| ty.name().to_string(), |oid| format_type(oid, None))
+        }
         _ => return None,
     };
     // PostgreSQL writes one pair of brackets after the name of an array type,
@@ -409,8 +406,8 @@ fn table_cast(
 
 /// PostgreSQL has no cast from an array to int2vector or oidvector.
 fn array_to_vector_error(source: &TypeRef, target: CastType) -> LimboError {
-    let element = crate::catalog::pg_type_oid(source.name())
-        .map_or_else(|| source.name().to_string(), |oid| format_type(oid, None));
+    let element =
+        builtin_oid(source).map_or_else(|| source.name().to_string(), |oid| format_type(oid, None));
     sqlstate_error(
         SQLSTATE_CANNOT_COERCE,
         format!("cannot cast type {element}[] to {}", target.name()),
@@ -433,7 +430,8 @@ fn is_numeric(source: CastSource) -> bool {
     match source {
         CastSource::Typed(source, _) => {
             source.array_dimensions == 0
-                && matches!(&source.identity, TypeIdentity::Registered(type_def) if type_def.stored_name() == "numeric")
+                && matches!(&source.identity, TypeIdentity::Registered(_))
+                && builtin_oid(&source).and_then(cast_type_by_oid) == Some(Numeric)
         }
         _ => false,
     }
@@ -564,7 +562,7 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
     if ty.array_dimensions > 0 {
         return Ok(CastRule::Engine);
     }
-    let (cast_type, name) = match &ty.identity {
+    match &ty.identity {
         // FIXME(pg-catalog): The engine casts a type made by CREATE TYPE or
         // CREATE DOMAIN by its own rules, where PostgreSQL casts an enum, in an
         // assignment or implicit context, only to or from the same enum and the
@@ -575,21 +573,15 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
         TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
             return Ok(CastRule::Engine)
         }
-        TypeIdentity::Registered(type_def) => (
-            CastType::from_name(type_def.stored_name()),
-            type_def.stored_name().to_ascii_lowercase(),
-        ),
-        TypeIdentity::Name(name) => {
-            let name = name.to_ascii_lowercase();
-            if is_lowered_type_name(&name, place) {
-                return Ok(CastRule::Engine);
-            }
-            (named_cast_type(&name), name)
+        TypeIdentity::Name(name) if is_lowered_type_name(&name.to_ascii_lowercase(), place) => {
+            return Ok(CastRule::Engine)
         }
-    };
-    if let Some(cast_type) = cast_type {
+        _ => {}
+    }
+    if let Some(cast_type) = builtin_oid(ty).and_then(cast_type_by_oid) {
         return Ok(CastRule::Table(cast_type));
     }
+    let name = ty.name().to_ascii_lowercase();
     if uses_engine_cast(&name) {
         return Ok(CastRule::Engine);
     }
@@ -613,11 +605,19 @@ enum NamePlace {
     Value,
 }
 
-/// A primitive expression carries a storage class, so it uses the same
-/// catalog lookup as a stored declaration.
-fn named_cast_type(name: &str) -> Option<CastType> {
-    let oid = crate::catalog::pg_type_oid(name)?;
-    CastType::from_name(crate::catalog::pg_type_name(oid)?)
+/// Registered types carry their catalog identity. A primitive expression
+/// still supplies only the name of its storage class.
+fn builtin_oid(ty: &TypeRef) -> Option<i64> {
+    match &ty.identity {
+        TypeIdentity::Registered(def) if def.is_builtin() => Some(def.catalog_id?.0.into()),
+        TypeIdentity::Registered(_) => None,
+        TypeIdentity::Name(name) => crate::catalog::pg_type_oid(name),
+    }
+}
+
+fn cast_type_by_oid(oid: i64) -> Option<CastType> {
+    let row = crate::pg_type::built_in_type(oid)?;
+    crate::pg_type::implementation(row).map(|(cast, _)| cast)
 }
 
 fn is_lowered_type_name(name: &str, place: NamePlace) -> bool {

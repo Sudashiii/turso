@@ -267,18 +267,20 @@ pub(crate) fn built_in_type(oid: i64) -> Option<&'static PgType> {
 
 /// Build core's execution descriptors from the catalog. Arrays use the
 /// descriptor of their element and a dimension count.
-pub(crate) fn with_catalog_types(mut builder: SchemaBuilder) -> Result<SchemaBuilder> {
+pub(crate) fn with_catalog_types(builder: SchemaBuilder) -> Result<SchemaBuilder> {
+    let mut builder = builder.type_catalog(Arc::new(crate::type_catalog::TypeCatalog::default()));
     for row in &PG_TYPE {
         if row.typnamespace != turso_pg_catalog::PG_CATALOG_NAMESPACE {
             continue;
         }
+        let id = turso_core::ast::TypeId(row.oid);
         // Core reserves ANY for an unconstrained storage class. Giving it
         // a pseudo-type descriptor breaks conversions through that class.
         if row.typtype == 'p' && row.typname != "any" && row.array_element().is_none() {
-            builder = builder.builtin_type(&pseudo::Pseudo(row.typname))?;
+            builder = builder.catalog_type(id, &pseudo::Pseudo(row.typname), None)?;
         } else if let Some(ty) = codec(row) {
-            builder = builder
-                .builtin_type_with_input(ty, Some(turso_core::ast::FunctionId(row.typinput)))?;
+            builder =
+                builder.catalog_type(id, ty, Some(turso_core::ast::FunctionId(row.typinput)))?;
         }
     }
     Ok(builder)
@@ -508,16 +510,38 @@ mod tests {
 
     #[test]
     fn stored_names_resolve_to_their_catalog_oids() {
+        let schema = with_catalog_types(SchemaBuilder::new().unwrap())
+            .unwrap()
+            .build();
+        let mut count = 0;
         for row in &PG_TYPE {
             let Some(ty) = codec(row) else { continue };
             let name = ty.name();
+            let descriptor = schema
+                .type_registry()
+                .by_id(turso_core::ast::TypeId(row.oid))
+                .unwrap();
+            for spelling in [name, row.typname] {
+                let found = schema.get_type_def_unchecked(spelling).unwrap();
+                assert!(Arc::ptr_eq(descriptor, found), "{spelling}");
+            }
+            count += 1;
             assert_eq!(
                 crate::catalog::builtin_type_oid(name),
                 Some(row.oid.into()),
                 "{name}"
             );
         }
+        assert_eq!(
+            schema
+                .type_registry()
+                .values()
+                .filter(|ty| !ty.is_pseudo)
+                .count(),
+            count
+        );
         for name in ["INTEGER", "REAL", "BLOB"] {
+            assert!(schema.get_type_def_unchecked(name).is_none());
             assert_eq!(crate::catalog::builtin_type_oid(&name.to_lowercase()), None);
         }
         assert_eq!(

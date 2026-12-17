@@ -41,7 +41,7 @@ impl TypeKey {
 
     /// The text that the registry of types finds the type by.
     pub fn registry_key(&self) -> String {
-        self.to_string().to_lowercase()
+        super::type_registry_key(&self.to_string())
     }
 }
 
@@ -90,7 +90,7 @@ mod tests {
         let key = TypeKey::parse("\"__turso_ns3_My Type\"");
         assert_eq!(key.namespace(), Some(NamespaceId::new(3)));
         assert_eq!(key.name(), "My Type");
-        assert_eq!(key.registry_key(), "__turso_ns3_my type");
+        assert_eq!(key.registry_key(), "__turso_ns3_My Type");
     }
 
     #[test]

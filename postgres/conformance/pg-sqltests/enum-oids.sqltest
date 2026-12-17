@@ -83,3 +83,16 @@ expect {
     c
     0
 }
+
+test enum-types-with-distinct-case {
+    CREATE TYPE color AS ENUM ('red');
+    CREATE TYPE "Color" AS ENUM ('blue');
+    CREATE TABLE color_pair (a color, b "Color");
+    INSERT INTO color_pair VALUES ('red','blue');
+    SELECT a, b FROM color_pair;
+    SELECT count(DISTINCT atttypid) FROM pg_attribute WHERE attrelid = 'color_pair'::regclass AND attnum > 0;
+}
+expect {
+    red|blue
+    2
+}

@@ -3,6 +3,11 @@
 use super::CastContext;
 use crate::{ast, Result};
 
+/// Resolve a stored type name when the engine has no typed expression.
+pub trait TypeCatalog: std::fmt::Debug + Send + Sync {
+    fn type_id(&self, name: &str) -> Option<ast::TypeId>;
+}
+
 /// How a dialect types expressions with its own types.
 ///
 /// No method has a default implementation, so each dialect decides each of

@@ -249,7 +249,13 @@ impl ExprType {
 /// Type names are unique within a schema, so two definitions with the same name
 /// are the same type.
 pub fn same_type_def(a: &TypeDef, b: &TypeDef) -> bool {
-    a.stored_name().eq_ignore_ascii_case(b.stored_name())
+    if let (Some(left), Some(right)) = (a.catalog_id, b.catalog_id) {
+        left == right
+    } else if a.namespace().is_some() || b.namespace().is_some() {
+        a.key() == b.key()
+    } else {
+        a.stored_name().eq_ignore_ascii_case(b.stored_name())
+    }
 }
 
 /// What an expression's column references and registers refer to.
@@ -457,9 +463,9 @@ impl ExprTyper<'_, '_> {
         Some(subquery.column(column)?.expr_type.clone())
     }
 
-    /// The type that the schema registers under `name`, with no parameters.
-    pub fn registered_type(&self, name: &str) -> Option<ExprType> {
-        let type_def = self.schema().get_type_def_unchecked(name)?;
+    /// The result of a typed expression already carries the catalog ID.
+    pub fn catalog_type(&self, id: ast::TypeId) -> Option<ExprType> {
+        let type_def = self.schema().type_registry().by_id(id)?;
         Some(ExprType::Custom {
             type_def: Arc::clone(type_def),
             params: Vec::new(),

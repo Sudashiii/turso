@@ -38,7 +38,7 @@ pub use catalog::{
     RenameTable, RewrittenTrigger, RewrittenView, TableText, TempTriggerOfRenamedTable,
 };
 pub use checks::DialectChecks;
-pub use typing::{DialectTyping, FunctionInfo, Untyped, Volatility};
+pub use typing::{DialectTyping, FunctionInfo, TypeCatalog, Untyped, Volatility};
 
 use crate::ast::{self, Cmd, CreateTableBody, Expr, IdentityKind, Privilege, QualifiedName, Stmt};
 use crate::{

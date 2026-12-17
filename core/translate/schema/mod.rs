@@ -488,7 +488,7 @@ fn resolve_type_name(type_name: &str, resolver: &CatalogContext) -> Result<Check
         if resolved.is_domain() || resolved.reads_stored_values_unchanged() {
             return resolve_type_name(&resolved.primitive, resolver);
         }
-        return Ok(CheckExprType::CustomType(type_name.to_lowercase()));
+        return Ok(CheckExprType::CustomType(type_registry_key(type_name)));
     }
     bail_parse_error!("unknown type '{}' in CHECK constraint", type_name);
 }
@@ -4100,6 +4100,7 @@ fn find_type_using(
 /// field is listed by name, so a new field has to say whether it can name one.
 pub(crate) fn type_def_uses_type(type_def: &TypeDef, registry_key: &str) -> Result<bool> {
     let TypeDef {
+        catalog_id: _,
         name: _,
         key: _,
         accepts_collate: _,

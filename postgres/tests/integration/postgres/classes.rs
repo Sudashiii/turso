@@ -1864,17 +1864,43 @@ fn stored_type_rows_and_their_links_survive_reopen_and_rollback() {
     assert_eq!(rows[1][3], rows[0][0]);
     assert_eq!(rows[2][2], rows[3][0]);
     assert_eq!(rows[3][4], rows[1][0]);
+    let mood = turso_core::ast::TypeId(rows[1][0].as_int().unwrap().try_into().unwrap());
+    let feeling = turso_core::ast::TypeId(rows[3][0].as_int().unwrap().try_into().unwrap());
+    let check_descriptors = |pg: &turso_pg::PgConnection, labels: usize| {
+        let schema = pg.inner().current_schema();
+        let types = schema.type_registry();
+        let enumeration = types.by_id(mood).unwrap();
+        assert_eq!(enumeration.enum_values().unwrap().len(), labels);
+        let domain = types.by_id(feeling).unwrap();
+        assert!(domain.is_domain());
+        assert!(Arc::ptr_eq(
+            enumeration,
+            schema.get_type_def_unchecked(domain.base()).unwrap()
+        ));
+    };
+    check_descriptors(&pg, 1);
     drop(pg);
     let db = db.reopen();
     let pg = db.connect_postgres();
     assert_eq!(stored(&pg), rows);
+    check_descriptors(&pg, 1);
     pg.execute("BEGIN").unwrap();
     pg.execute("DROP DOMAIN feeling").unwrap();
     pg.execute("DROP TYPE mood").unwrap();
     assert!(stored(&pg).is_empty());
+    for id in [mood, feeling] {
+        assert!(pg
+            .inner()
+            .current_schema()
+            .type_registry()
+            .by_id(id)
+            .is_none());
+    }
     pg.execute("ROLLBACK").unwrap();
     assert_eq!(stored(&pg), rows);
+    check_descriptors(&pg, 1);
     pg.execute("ALTER TYPE mood ADD VALUE 'good'").unwrap();
+    check_descriptors(&pg, 2);
     let labels = pg
         .query("SELECT enumtypid FROM pg_enum ORDER BY enumsortorder")
         .unwrap()

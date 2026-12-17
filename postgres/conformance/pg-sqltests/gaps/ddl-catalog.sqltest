@@ -1493,7 +1493,6 @@ expect {
 expect @tursopg error {}
 
 # A quoted type name keeps its case, so two names that differ in case are two types
-@compat-gap "syntax:create-type"
 test type-names-that-differ-in-case-are-two-types {
     CREATE TYPE color AS ENUM ('a');
     CREATE TYPE "Color" AS ENUM ('b');
@@ -1502,8 +1501,6 @@ test type-names-that-differ-in-case-are-two-types {
 expect {
     2
 }
-@sqlstate 42710
-expect @tursopg error {}
 
 # A built-in type is a type of pg_catalog and no other schema
 test a-built-in-type-is-not-a-type-of-public {

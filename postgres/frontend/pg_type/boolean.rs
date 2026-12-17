@@ -20,10 +20,6 @@ impl Type for Boolean {
         "boolean"
     }
 
-    fn aliases(&self) -> &[&str] {
-        &["bool"]
-    }
-
     fn params(&self) -> Vec<ast::TypeParam> {
         vec![ast::TypeParam {
             name: "value".to_string(),

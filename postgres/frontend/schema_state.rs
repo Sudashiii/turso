@@ -173,11 +173,13 @@ impl SchemaStateRows {
         let classes = std::mem::take(&mut self.classes).complete(load.schema())?;
         let defaults = std::mem::take(&mut self.defaults);
         defaults.check(load.schema(), &classes)?;
+        let types = Arc::new(std::mem::take(&mut self.types));
+        load.schema_mut()?.set_type_catalog(types.clone());
         load.schema_mut()?.dialect_schema = Some(Arc::new(SchemaState {
             classes: Arc::new(classes),
             defaults: Arc::new(defaults),
             roles: Arc::new(std::mem::take(&mut self.roles)),
-            types: Arc::new(std::mem::take(&mut self.types)),
+            types,
             functions: Arc::new(std::mem::take(&mut self.functions)),
             namespace_acls: Arc::new(std::mem::take(&mut self.namespace_acls)),
         }));

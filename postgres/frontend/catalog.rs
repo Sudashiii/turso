@@ -2798,13 +2798,12 @@ fn attribute_type_oid(
     column: &turso_core::schema::Column,
     is_strict: bool,
 ) -> i64 {
-    let element = match schema.get_type_def(&column.ty_str, is_strict) {
-        Some(td) if !td.is_builtin() => {
-            type_catalog::by_key(schema, td.key()).expect("a user column type has a pg_type row")
-        }
-        _ => type_catalog::by_oid(schema, sqlite_type_to_pg_oid(&column.ty_str))
-            .expect("a column type has a pg_type row"),
-    };
+    let oid = schema
+        .get_type_def(&column.ty_str, is_strict)
+        .and_then(|ty| ty.catalog_id)
+        .map(|id| i64::from(id.0))
+        .unwrap_or_else(|| sqlite_type_to_pg_oid(&column.ty_str));
+    let element = type_catalog::by_oid(schema, oid).expect("a column type has a pg_type row");
     i64::from(if column.array_dimensions() == 0 {
         element.oid
     } else {

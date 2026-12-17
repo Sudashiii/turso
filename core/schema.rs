@@ -445,6 +445,8 @@ impl ResolvedType {
 
 #[derive(Debug, Clone)]
 pub struct TypeDef {
+    /// Set when the dialect catalog supplies an identity for this type.
+    pub catalog_id: Option<ast::TypeId>,
     pub(crate) name: String,
     pub(crate) key: type_key::TypeKey,
     /// The offsets a RANGE frame over values of the type may have. None for a
@@ -742,6 +744,7 @@ impl TypeDef {
             )));
         };
         Ok(Self {
+            catalog_id: None,
             name: ty.name().to_string(),
             key: type_key::TypeKey::parse(ty.name()),
             range_offsets: Some(ty.range_offsets()),
@@ -843,6 +846,7 @@ impl TypeDef {
             }
         };
         Ok(Self {
+            catalog_id: None,
             name: type_name.to_string(),
             key: type_key::TypeKey::parse(type_name),
             range_offsets: Some(RangeOffsets::None),
@@ -873,6 +877,7 @@ impl TypeDef {
         sql: String,
     ) -> Self {
         Self {
+            catalog_id: None,
             name: domain_name.to_string(),
             key: type_key::TypeKey::parse(domain_name),
             range_offsets: None,
@@ -1439,25 +1444,36 @@ impl SchemaBuilder {
         self
     }
 
+    /// Use the dialect catalog for names and aliases of built-in types.
+    pub fn type_catalog(mut self, catalog: Arc<dyn crate::dialect::TypeCatalog>) -> Self {
+        self.schema.type_registry.set_catalog(catalog);
+        self
+    }
+
+    /// Attach an execution descriptor to a catalog row.
+    pub fn catalog_type(
+        mut self,
+        id: ast::TypeId,
+        ty: &dyn crate::types::Type,
+        input: Option<ast::FunctionId>,
+    ) -> crate::Result<Self> {
+        let mut type_def = TypeDef::builtin(ty)?;
+        type_def.input = input;
+        self.check_condition_type(&type_def)?;
+        self.schema
+            .type_registry
+            .insert_descriptor(id, Arc::new(type_def));
+        Ok(self)
+    }
+
     /// Adds the built-in type `ty` under its name and its aliases. It
     /// replaces a type that already has one of these names, so a dialect can
     /// define a built-in type differently from core. Every other name of a
     /// replaced type then names `ty` too: a dialect that defines `boolean`
     /// also defines `bool`, which core registered as an alias of its own
     /// `boolean`. A schema has at most one type of conditions.
-    pub fn builtin_type(self, ty: &dyn crate::types::Type) -> crate::Result<Self> {
-        self.builtin_type_with_input(ty, None)
-    }
-
-    /// Install a built-in type with the input function from the dialect catalog.
-    pub fn builtin_type_with_input(
-        mut self,
-        ty: &dyn crate::types::Type,
-        input: Option<crate::ast::FunctionId>,
-    ) -> crate::Result<Self> {
-        let mut type_def = TypeDef::builtin(ty)?;
-        type_def.input = input;
-        let type_def = Arc::new(type_def);
+    pub fn builtin_type(mut self, ty: &dyn crate::types::Type) -> crate::Result<Self> {
+        let type_def = Arc::new(TypeDef::builtin(ty)?);
         for name in std::iter::once(ty.name()).chain(ty.aliases().iter().copied()) {
             let Some(replaced) = self.schema.type_registry.builtin_get(&name.to_lowercase()) else {
                 continue;
@@ -1469,9 +1485,17 @@ impl SchemaBuilder {
                 }
             }
         }
+        self.check_condition_type(&type_def)?;
+        for alias in ty.aliases() {
+            self = self.type_def(alias, Arc::clone(&type_def));
+        }
+        Ok(self.type_def(ty.name(), type_def))
+    }
+
+    fn check_condition_type(&self, type_def: &TypeDef) -> crate::Result<()> {
         if type_def.is_type_of_conditions {
             let other = self.schema.type_registry.values().find(|registered| {
-                registered.is_type_of_conditions && !Arc::ptr_eq(registered, &type_def)
+                registered.is_type_of_conditions && !std::ptr::eq(registered.as_ref(), type_def)
             });
             if let Some(other) = other {
                 return Err(crate::LimboError::InternalError(format!(
@@ -1480,10 +1504,7 @@ impl SchemaBuilder {
                 )));
             }
         }
-        for alias in ty.aliases() {
-            self = self.type_def(alias, Arc::clone(&type_def));
-        }
-        Ok(self.type_def(ty.name(), type_def))
+        Ok(())
     }
 
     /// Adds the type `type_def` under `name`. A type can have several names.
@@ -2312,10 +2333,6 @@ impl Schema {
         self.resolve_type(&column.ty_str, is_strict).is_err()
     }
 
-    pub fn type_by_key(&self, key: &type_key::TypeKey) -> Option<&Arc<TypeDef>> {
-        self.type_registry.get(&key.registry_key())
-    }
-
     /// Look up a custom type definition by name without a strictness check.
     /// Only use this for operations that aren't column-scoped (e.g. DROP TYPE,
     /// CREATE TABLE validation, CAST).
@@ -2431,19 +2448,19 @@ impl Schema {
     /// the schema yet, so CREATE TYPE can check its own value type.
     pub fn plain_value_type(&self, type_name: &str, value_type: &str) -> Result<StrictType> {
         let mut input_type = value_type.to_string();
-        let mut seen = vec![type_name.to_lowercase()];
+        let mut seen = vec![type_registry_key(type_name)];
         loop {
             if self.names_its_own_storage_class(&input_type) {
                 break;
             }
-            if seen.contains(&input_type.to_lowercase()) {
+            if seen.contains(&type_registry_key(&input_type)) {
                 return Err(LimboError::ParseError(format!(
                     "the value types of type {type_name} lead back to type {input_type}"
                 )));
             }
             match self.resolve_type_unchecked(&input_type)? {
                 Some(next) => {
-                    seen.push(input_type.to_lowercase());
+                    seen.push(type_registry_key(&input_type));
                     input_type = next.input_type().to_string();
                 }
                 None => break,
@@ -2517,6 +2534,17 @@ impl Schema {
             }
         }
         Ok((resolved.not_null(), checks))
+    }
+
+    /// The schema loader reads type definitions before it loads the dialect catalog.
+    /// Attach those definitions to their IDs once the rows are available.
+    pub fn set_type_catalog(&mut self, catalog: Arc<dyn crate::dialect::TypeCatalog>) {
+        self.type_registry.set_catalog(catalog);
+    }
+
+    /// The catalog removes the row before the engine drops its definition by name.
+    pub fn remove_catalog_type(&mut self, id: ast::TypeId) {
+        self.type_registry.remove_descriptor(id);
     }
 
     pub fn type_registry(&self) -> &type_registry::TypeRegistry {
@@ -5593,7 +5621,14 @@ where
 /// Type and domain names are stored as written, so `"my domain"` keeps its
 /// quotes, while a column's declared type is dequoted like SQLite does.
 pub(crate) fn type_registry_key(type_name: &str) -> String {
-    crate::util::dequote(type_name).to_lowercase()
+    // A namespace key already contains the identifier chosen by the parser.
+    // Folding it again would merge distinct quoted names.
+    let name = crate::util::dequote(type_name);
+    if demangle_name(true, &name).0.is_root() {
+        name.to_lowercase()
+    } else {
+        name
+    }
 }
 
 impl TryClone for UniqueSet {

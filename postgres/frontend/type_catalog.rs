@@ -23,6 +23,18 @@ pub(crate) struct TypeCatalog {
     names: HashMap<TypeKey, Oid>,
 }
 
+impl turso_core::dialect::TypeCatalog for TypeCatalog {
+    fn type_id(&self, name: &str) -> Option<turso_core::ast::TypeId> {
+        let key = TypeKey::parse(name);
+        if key.namespace().is_some() {
+            let oid = *self.names.get(&key)?;
+            return matches!(self.rows.get(&oid)?.typtype, 'd' | 'e')
+                .then_some(turso_core::ast::TypeId(oid));
+        }
+        crate::typing_hook::declared_type(name).map(|ty| ty.id)
+    }
+}
+
 pub(crate) fn by_oid(schema: &Schema, oid: i64) -> Option<PgType<&str>> {
     let oid = Oid::try_from(oid).ok()?;
     if let Some(row) = PgType::by_oid(oid) {
@@ -472,7 +484,15 @@ impl CatalogApply for Change {
                     Ok(())
                 }
             }
-        })
+        })?;
+        if let Some(state) = schema_state(schema) {
+            let types = state.types.clone();
+            if let Self::Drop(oid) = *self {
+                schema.remove_catalog_type(turso_core::ast::TypeId(oid));
+            }
+            schema.set_type_catalog(types);
+        }
+        Ok(())
     }
 }
 

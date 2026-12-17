@@ -191,16 +191,15 @@ fn literal_type(literal: &ast::Literal, typer: &ExprTyper) -> ExprType {
 // typed nodes and the schema registers types by name. Remove it with type_of
 // once the typer types every node.
 fn registered_type_of(ty: ast::TypeId, typer: &ExprTyper) -> ExprType {
-    let row = turso_pg_catalog::PgType::by_oid(ty.0).expect("the typer gives only pg_type oids");
-    registered(typer, row.typname)
+    typer
+        .catalog_type(ty)
+        .unwrap_or_else(|| panic!("missing execution descriptor for type {}", ty.0))
 }
 
 fn registered(typer: &ExprTyper, name: &str) -> ExprType {
     let row = turso_pg_catalog::PgType::by_name(turso_pg_catalog::PG_CATALOG_NAMESPACE, name)
         .expect("a built-in expression has a pg_type row");
-    typer
-        .registered_type(row.typname)
-        .unwrap_or_else(|| panic!("missing execution descriptor for {name}"))
+    registered_type_of(ast::TypeId(row.oid), typer)
 }
 
 fn binary_type(
@@ -347,12 +346,11 @@ fn pg_proc_argument_type(arg: &ast::Expr, typer: &ExprTyper) -> Option<ArgType> 
     match argument_without_domain(arg, typer) {
         ExprType::Untyped | ExprType::Null => Some(ArgType::Unknown),
         ExprType::Custom { type_def, .. } => {
-            type_catalog::declared(typer.schema(), type_def.stored_name())
-                .map(|row| ArgType::Known(row.oid.into()))
+            type_def.catalog_id.map(|id| ArgType::Known(id.0.into()))
         }
         ExprType::Array { element, .. } => match element.as_ref() {
             ExprType::Custom { type_def, .. } => {
-                let element = type_catalog::declared(typer.schema(), type_def.stored_name())?;
+                let element = type_catalog::by_oid(typer.schema(), type_def.catalog_id?.0.into())?;
                 let array = i64::from(element.typarray);
                 (array != 0).then_some(ArgType::Known(array))
             }
@@ -689,14 +687,9 @@ fn call_result_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
         .unwrap_or_else(|| cast_type(type_name, schema))
 }
 
-/// Core stores built-in execution descriptors by catalog name and user
-/// descriptors by namespace and name. Only pg_type decides identity.
+/// Look up the descriptor of the resolved catalog row.
 fn descriptor(schema: &Schema, row: &turso_pg_catalog::PgType<&str>) -> Option<ExprType> {
-    let type_def = if row.typnamespace == turso_pg_catalog::PG_CATALOG_NAMESPACE {
-        schema.get_type_def_unchecked(row.typname)
-    } else {
-        schema.type_by_key(&type_catalog::key(row))
-    }?;
+    let type_def = schema.type_registry().by_id(ast::TypeId(row.oid))?;
     Some(ExprType::Custom {
         type_def: Arc::clone(type_def),
         params: Vec::new(),
