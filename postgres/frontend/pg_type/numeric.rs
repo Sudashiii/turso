@@ -1,6 +1,6 @@
 //! PostgreSQL's numeric.
 
-use super::{type_param, FormatName, RegisteredType};
+use super::{type_param, FormatName, TypeCodec};
 use turso_core::ast;
 use turso_core::schema::{OperatorArg, OperatorSignature, RangeOffsets};
 use turso_core::type_ordering::TypeOrdering;
@@ -16,7 +16,7 @@ use turso_core::{
 #[derive(Debug, Clone, Copy)]
 pub struct NumericType;
 
-impl RegisteredType for NumericType {
+impl TypeCodec for NumericType {
     fn format_name(&self) -> FormatName {
         FormatName::Numeric
     }

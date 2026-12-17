@@ -9,7 +9,7 @@ mod input;
 mod operators;
 mod output;
 
-use super::super::{FormatName, RegisteredType};
+use super::super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 pub(crate) use aggregate::{register_interval_aggregates, INTERVAL_AVG, INTERVAL_SUM};
 pub(crate) use arithmetic::{
@@ -148,7 +148,7 @@ impl Type for IntervalType {
     }
 }
 
-impl RegisteredType for IntervalType {
+impl TypeCodec for IntervalType {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("interval")
     }

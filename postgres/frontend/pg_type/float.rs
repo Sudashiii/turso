@@ -1,6 +1,6 @@
 //! PostgreSQL's float4 and float8.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use crate::functions::{float4_text, float8_text};
 use turso_core::ast;
@@ -386,13 +386,13 @@ fn out_of_range(message: &str) -> LimboError {
     sqlstate_error(SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE, message, None)
 }
 
-impl RegisteredType for Float8 {
+impl TypeCodec for Float8 {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("double precision")
     }
 }
 
-impl RegisteredType for Float4 {
+impl TypeCodec for Float4 {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("real")
     }

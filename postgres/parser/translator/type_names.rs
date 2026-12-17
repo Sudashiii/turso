@@ -12,7 +12,7 @@ use turso_ast as ast;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeResolution {
     /// A type that exists.
-    Existing,
+    Existing { dimensions: usize },
     /// A type that the statement makes.
     Created,
     /// A type that the statement drops, which may not exist.
@@ -87,7 +87,12 @@ impl PostgreSQLTranslator {
         &self,
         type_name: &pg_query::protobuf::TypeName,
     ) -> Result<WrittenType, ParseError> {
-        self.read_type_name_as(type_name, TypeResolution::Existing)
+        self.read_type_name_as(
+            type_name,
+            TypeResolution::Existing {
+                dimensions: type_name.array_bounds.len(),
+            },
+        )
     }
 
     pub(super) fn read_type_name_as(
@@ -166,11 +171,7 @@ impl PostgreSQLTranslator {
             [schema, name] => (Some(schema.as_str()), name),
             _ => return Ok(None),
         };
-        let needs_no_key = match resolution {
-            TypeResolution::Existing | TypeResolution::Dropped => true,
-            TypeResolution::Created | TypeResolution::CastTarget { .. } => false,
-        };
-        if schema.is_some_and(is_pg_catalog) && needs_no_key {
+        if schema.is_some_and(is_pg_catalog) && matches!(resolution, TypeResolution::Dropped) {
             return Ok(None);
         }
         let key = resolver(schema, name, resolution)?;
@@ -212,113 +213,52 @@ fn last_first(offsets: &RefCell<BTreeMap<usize, String>>) -> Vec<(usize, String)
         .collect()
 }
 
-/// Whether a CAST to `written` may write a type modifier.
+/// Casts and columns accept the same length and precision modifiers.
 pub(super) fn takes_modifier_in_cast(written: &WrittenType) -> bool {
-    ["varchar", "bpchar", "numeric"]
-        .iter()
-        .any(|takes| written.base.eq_ignore_ascii_case(takes))
-}
-
-/// FIXME(pg-catalog): This lowers PostgreSQL types to SQLite types in the parser (oid and the serial types to INTEGER; the element type of most arrays), so the PostgreSQL type is gone before the cast is checked. float4, float8, text and uuid keep their PostgreSQL name, which the cast table of the frontend reads, and the integer types keep the name they are registered with. Once every type is registered, each cast keeps the name of its type and this map goes away.
-/// The Turso type that a CAST to `written` names.
-/// A type that the frontend registers, such as boolean, keeps its name, and
-/// so do other names, so that enums and domains resolve to their custom type.
-pub(super) fn cast_target_type(written: &WrittenType) -> Result<ast::Type, ParseError> {
-    let pg_type = &written.base;
-    let is_array = written.dimensions > 0;
-
-    let name = match (pg_type.to_uppercase().as_str(), is_array) {
-        // The dialect applies the casts to these types, and tells them apart
-        // by their PostgreSQL names. An array keeps the SQLite name of its
-        // element type, which is the name core's arrays know.
-        ("REAL" | "FLOAT4", _) => "float4",
-        ("DOUBLE PRECISION" | "FLOAT8", _) => "float8",
-        ("TEXT", false) => "text",
-        ("UUID", _) => "uuid",
-        ("MACADDR", false) => "macaddr",
-        ("MACADDR8", false) => "macaddr8",
-        ("INET", false) => "inet",
-        ("CIDR", false) => "cidr",
-        ("OID", false) => "oid",
-        ("NAME", _) => "name",
-        ("REGCLASS", false) => "regclass",
-        ("REGTYPE", false) => "regtype",
-        ("SERIAL" | "SMALLSERIAL" | "OID" | "REGCLASS" | "REGTYPE", _) => "INTEGER",
-        ("BIGSERIAL", _) => "BIGINT",
-        ("NUMERIC" | "DECIMAL", _) => "numeric",
-        // The frontend registers these types, so the cast names the type
-        // and converts the value as a column of the type does.
-        ("SMALLINT" | "INT2", _) => "smallint",
-        ("INTEGER" | "INT" | "INT4", _) => "int4",
-        ("BIGINT" | "INT8", _) => "bigint",
-        ("BOOLEAN" | "BOOL", _) => "boolean",
-        ("DATE", _) => "date",
-        ("TIME", _) => "time",
-        ("TIMESTAMP", _) => "timestamp",
-        ("TIMESTAMPTZ", _) => "timestamptz",
-        // A json or jsonb value is checked and stored as a column of the type
-        // does, and the cast gives the value that type, which to_json() and
-        // the operators read. A cast to an array of json or jsonb converts
-        // each element so, and the operators see an array of that type.
-        ("JSON", _) => "json",
-        ("JSONB", _) => "jsonb",
-        // For CAST expressions, map all text-like PG types to TEXT.
-        ("VARCHAR", _) => "varchar",
-        ("BPCHAR", _) => "bpchar",
-        ("CHAR", false) => "char",
-        ("TEXT", _) => "TEXT",
-        ("BYTEA", _) => "bytea",
-        ("BLOB", _) => "BLOB",
-        _ => pg_type,
-    };
-
-    check_array_dimensions(written.dimensions)?;
-    Ok(ast::Type {
-        name: name.to_string(),
-        size: None,
-        array_dimensions: written.dimensions,
+    crate::builtin_type(written.base()).is_some_and(|row| {
+        matches!(
+            row.typmodin_function(),
+            Some("varchartypmodin" | "bpchartypmodin" | "numerictypmodin")
+        )
     })
 }
 
-/// Refuses the date and time types that tursopg does not support, and arrays
-/// of every date and time type and of numeric, whose elements core cannot
-/// order. `_name` is PostgreSQL's name for the array of
-/// `name`. The names are compared without regard to case, so a quoted `"DATE"`
-/// is refused too, although PostgreSQL would not find a type of that name.
+/// Use the column mapping for casts too, including directly named arrays.
+pub(super) fn cast_target_type(written: &WrittenType) -> Result<ast::Type, ParseError> {
+    let name = written.sql_name();
+    let mapping = super::map_pg_type(&name, &[])
+        .ok_or_else(|| ParseError::not_supported(format!("casts of type {name}")))?;
+    check_array_dimensions(mapping.array_dimensions)?;
+    Ok(ast::Type {
+        name: if mapping.type_name == "TEXT" && mapping.array_dimensions == 0 {
+            "text".to_owned()
+        } else {
+            mapping.type_name
+        },
+        size: None,
+        array_dimensions: mapping.array_dimensions,
+    })
+}
+
+/// Core cannot order arrays of date, time, interval or numeric values.
 pub(super) fn check_type_is_supported(
     name: &str,
     array_dimensions: usize,
 ) -> Result<(), ParseError> {
-    const DATETIME_TYPES: &[&str] = &[
-        "date",
-        "time",
-        "timetz",
-        "timestamp",
-        "timestamptz",
-        "interval",
-    ];
-    // The date and time types tursopg supports, as scalars only.
-    const SUPPORTED_DATETIME_TYPES: &[&str] =
-        &["date", "time", "timestamp", "timestamptz", "interval"];
-    let (element, is_array) = match name.strip_prefix('_') {
-        Some(element) => (element, true),
-        None => (name, array_dimensions > 0),
-    };
-    let element = element.to_ascii_lowercase();
-    let is_supported = match element.as_str() {
-        "numeric" | "decimal" => !is_array,
-        _ => {
-            !DATETIME_TYPES.contains(&element.as_str())
-                || (!is_array && SUPPORTED_DATETIME_TYPES.contains(&element.as_str()))
-        }
-    };
-    if is_supported {
+    let Some(row) = crate::builtin_type(&name.to_ascii_lowercase()) else {
         return Ok(());
+    };
+    let element = row.array_element().unwrap_or(row);
+    let array = array_dimensions > 0 || element.oid != row.oid;
+    if element.typname == "timetz"
+        || (array && (matches!(element.typcategory, 'D' | 'T') || element.typname == "numeric"))
+    {
+        return Err(ParseError::not_supported(format!(
+            "type \"{name}{}\"",
+            "[]".repeat(array_dimensions)
+        )));
     }
-    Err(ParseError::not_supported(format!(
-        "type \"{name}{}\"",
-        "[]".repeat(array_dimensions)
-    )))
+    Ok(())
 }
 
 #[cfg(test)]

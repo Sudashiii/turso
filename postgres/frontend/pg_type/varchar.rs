@@ -1,6 +1,6 @@
 //! PostgreSQL's varchar.
 
-use super::{type_param, FormatName, RegisteredType};
+use super::{type_param, FormatName, TypeCodec};
 use turso_core::ast;
 use turso_core::types::{Order, TextInput, Type};
 use turso_core::Value;
@@ -10,7 +10,7 @@ use turso_core::Value;
 #[derive(Debug, Clone, Copy)]
 pub struct Varchar;
 
-impl RegisteredType for Varchar {
+impl TypeCodec for Varchar {
     fn format_name(&self) -> FormatName {
         FormatName::Length("character varying")
     }

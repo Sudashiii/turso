@@ -2,7 +2,7 @@
 
 use super::oid::oid_coerce;
 use super::regtype::regtype_oid_of_text;
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use std::sync::Arc;
 use turso_core::ast;
 use turso_core::types::{Conversion, Order, TextInput, Type};
@@ -73,7 +73,7 @@ impl Type for OidAlias {
     }
 }
 
-impl RegisteredType for OidAlias {
+impl TypeCodec for OidAlias {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(OidAlias::name(*self))
     }

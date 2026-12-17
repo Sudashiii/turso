@@ -2,7 +2,6 @@
 
 use crate::catalog::{builtin_schemas, namespace_exists};
 use crate::namespace::acl::has_schema_usage;
-use crate::procs::PG_CATALOG;
 use crate::session::{current_schema, current_schemas};
 use crate::type_catalog;
 use std::sync::Arc;
@@ -21,8 +20,6 @@ use turso_pg_parser::ParseError;
 pub(crate) enum ResolvedType {
     /// A type of pg_catalog.
     BuiltIn(&'static turso_pg_catalog::PgType),
-    /// A type of a built-in schema in PostgreSQL that tursopg does not have, with its catalog row.
-    OnlyInPostgres(&'static turso_pg_catalog::PgType),
     /// A type made by CREATE TYPE or CREATE DOMAIN.
     User(TypeKey),
     /// The row type of a table or a view.
@@ -50,11 +47,7 @@ pub(crate) fn resolve_type(
 
 fn resolve_in_schema(conn: &Connection, schema: &str, name: &str) -> Option<ResolvedType> {
     if let Some((namespace, _)) = builtin_schemas().find(|(_, builtin)| *builtin == schema) {
-        let row = turso_pg_catalog::PgType::by_name(namespace, name)?;
-        if namespace == PG_CATALOG && super::built_in_type(i64::from(row.oid)).is_some() {
-            return Some(ResolvedType::BuiltIn(row));
-        }
-        return Some(ResolvedType::OnlyInPostgres(row));
+        return turso_pg_catalog::PgType::by_name(namespace, name).map(ResolvedType::BuiltIn);
     }
     // A schema of the search path without USAGE is not in current_schemas,
     // so only a schema that the name gives gets here without USAGE.
@@ -86,8 +79,10 @@ pub(crate) fn type_exists(conn: &Connection, schema: Option<&str>, name: &str) -
 /// Whether the type has an array type. A pseudo-type has none.
 pub(crate) fn type_has_array(conn: &Connection, schema: Option<&str>, name: &str) -> bool {
     match resolve_type(conn, schema, name) {
-        Some(ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row)) => row.typarray != 0,
-        Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) => true,
+        Some(ResolvedType::BuiltIn(row)) => row.typarray != 0,
+        Some(ResolvedType::User(key) | ResolvedType::RowOfRelation(key)) => {
+            type_catalog::by_key(&conn.current_schema(), &key).is_some_and(|row| row.typarray != 0)
+        }
         Some(ResolvedType::UserArray(_)) | None => false,
     }
 }
@@ -109,9 +104,32 @@ pub(crate) fn resolve_user_type(
     if let Some(schema) = schema {
         turso_pg_parser::schema_qualifier(schema)?;
     }
+    if let TypeResolution::Existing { dimensions } | TypeResolution::CastTarget { dimensions } =
+        resolution
+    {
+        if is_array_of_array(conn, schema, name, dimensions) {
+            let written =
+                schema.map_or_else(|| name.to_string(), |schema| format!("{schema}.{name}"));
+            let (sqlstate, message) = missing_type(conn, schema, &format!("{written}[]"));
+            return Err(ParseError::sqlstate(sqlstate, message));
+        }
+    }
     match resolution {
-        TypeResolution::Existing => Ok(match resolve_type(conn, schema, name) {
+        TypeResolution::Existing { .. } => Ok(match resolve_type(conn, schema, name) {
             Some(ResolvedType::User(type_def)) => Some(type_def.to_string()),
+            Some(ResolvedType::BuiltIn(row)) => {
+                let element = row.array_element().unwrap_or(row);
+                if element.typtype != 'p'
+                    && super::codec(element).is_none()
+                    && element.typname != "timetz"
+                {
+                    return Err(ParseError::sqlstate(
+                        SQLSTATE_FEATURE_NOT_SUPPORTED,
+                        format!("unsupported PostgreSQL type: {name}"),
+                    ));
+                }
+                None
+            }
             _ => None,
         }),
         TypeResolution::Dropped => {
@@ -151,14 +169,9 @@ fn cast_target_key(
         Some(schema) => format!("{schema}.{name}"),
         None => name.to_string(),
     };
-    let resolved = if is_array_of_array(conn, schema, name, dimensions) {
-        None
-    } else {
-        resolve_type(conn, schema, name)
-    };
-    match resolved {
+    match resolve_type(conn, schema, name) {
         Some(ResolvedType::User(type_def)) => Ok(Some(type_def.to_string())),
-        Some(ResolvedType::BuiltIn(_) | ResolvedType::OnlyInPostgres(_)) => Ok(None),
+        Some(ResolvedType::BuiltIn(_)) => Ok(None),
         Some(ResolvedType::RowOfRelation(_) | ResolvedType::UserArray(_)) => {
             Err(unsupported_cast_target(&written_name))
         }
@@ -182,9 +195,7 @@ pub(crate) fn is_array_of_array(
         return false;
     }
     match resolve_type(conn, schema, name) {
-        Some(ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row)) => {
-            super::array_element(row).is_some()
-        }
+        Some(ResolvedType::BuiltIn(row)) => row.array_element().is_some(),
         Some(ResolvedType::UserArray(_)) => true,
         Some(ResolvedType::User(_) | ResolvedType::RowOfRelation(_)) | None => false,
     }

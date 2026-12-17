@@ -34,7 +34,8 @@ use turso_pg_parser::sqlstate::{
     SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum CastType {
     Int2,
     Int4,
@@ -77,39 +78,7 @@ impl CastType {
     }
 
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Int2 => "int2",
-            Self::Int4 => "int4",
-            Self::Int8 => "int8",
-            Self::Float4 => "float4",
-            Self::Float8 => "float8",
-            Self::Numeric => "numeric",
-            Self::Text => "text",
-            Self::Varchar => "varchar",
-            Self::BpChar => "bpchar",
-            Self::Name => "name",
-            Self::Char => "char",
-            Self::Bool => "bool",
-            Self::Oid => "oid",
-            Self::RegClass => "regclass",
-            Self::Uuid => "uuid",
-            Self::RegProc => "regproc",
-            Self::RegType => "regtype",
-            Self::Int2Vector => "int2vector",
-            Self::OidVector => "oidvector",
-            Self::Bytea => "bytea",
-            Self::Date => "date",
-            Self::Time => "time",
-            Self::Timestamp => "timestamp",
-            Self::TimestampTz => "timestamptz",
-            Self::Interval => "interval",
-            Self::Json => "json",
-            Self::Jsonb => "jsonb",
-            Self::MacAddr => "macaddr",
-            Self::MacAddr8 => "macaddr8",
-            Self::Inet => "inet",
-            Self::Cidr => "cidr",
-        }
+        self.into()
     }
 
     /// The name of the type as PostgreSQL's format_type() writes it in an
@@ -124,40 +93,8 @@ impl CastType {
 
     /// The type with the name that `name()` gives.
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "int2" => Self::Int2,
-            "int4" => Self::Int4,
-            "int8" => Self::Int8,
-            "float4" => Self::Float4,
-            "float8" => Self::Float8,
-            "numeric" => Self::Numeric,
-            "text" => Self::Text,
-            "varchar" => Self::Varchar,
-            "bpchar" => Self::BpChar,
-            "name" => Self::Name,
-            "char" => Self::Char,
-            "bool" => Self::Bool,
-            "oid" => Self::Oid,
-            "regclass" => Self::RegClass,
-            "uuid" => Self::Uuid,
-            "regproc" => Self::RegProc,
-            "regtype" => Self::RegType,
-            "int2vector" => Self::Int2Vector,
-            "oidvector" => Self::OidVector,
-            "bytea" => Self::Bytea,
-            "date" => Self::Date,
-            "time" => Self::Time,
-            "timestamp" => Self::Timestamp,
-            "timestamptz" => Self::TimestampTz,
-            "interval" => Self::Interval,
-            "json" => Self::Json,
-            "jsonb" => Self::Jsonb,
-            "macaddr" => Self::MacAddr,
-            "macaddr8" => Self::MacAddr8,
-            "inet" => Self::Inet,
-            "cidr" => Self::Cidr,
-            _ => return None,
-        })
+        let row = turso_pg_parser::builtin_type(name)?;
+        crate::pg_type::implementation(row).map(|(cast, _)| cast)
     }
 
     pub(crate) fn is_integer(self) -> bool {

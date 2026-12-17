@@ -7,8 +7,8 @@ use crate::functions::{
     datetime_result_type, immutability_of, is_operator_function_of_time, is_system_column, pg_func,
 };
 use crate::names::{
-    extract_key_columns, is_default_schema, is_mangled_name, is_pg_catalog, object_name,
-    schema_qualifier, strip_mangled_prefix, unqualified_name,
+    extract_key_columns, is_default_schema, is_pg_catalog, object_name, schema_qualifier,
+    strip_mangled_prefix, unqualified_name,
 };
 use crate::policy_condition::written_condition;
 use crate::role_keyword::RoleKeyword;
@@ -7202,7 +7202,11 @@ impl PostgreSQLTranslator {
             };
             return Err(error);
         }
-        if !type_name_node.array_bounds.is_empty() {
+        if !type_name_node.array_bounds.is_empty()
+            || crate::builtin_type(&pg_type)
+                .and_then(|row| row.array_element())
+                .is_some()
+        {
             return Err(ParseError::not_supported(
                 "CREATE DOMAIN over an array type",
             ));
@@ -8774,8 +8778,6 @@ impl PgTypeMapping {
     }
 }
 
-/// PostgreSQL to Turso type mapping.
-/// Returns Turso custom type names (e.g. "boolean", "varchar(100)") when a
 /// Returns true if the given PG type name is a serial variant (auto-incrementing integer).
 /// Covers all PostgreSQL serial aliases: serial, serial2, serial4, serial8,
 /// smallserial, bigserial.
@@ -8786,101 +8788,59 @@ fn is_serial_type(pg_type: &str) -> bool {
     )
 }
 
-/// built-in Turso type exists, otherwise returns the base SQLite type.
-/// For array types (e.g. `INTEGER[]`, `_int4`), returns the base scalar type
-/// with `array_dimensions > 0` so native Turso arrays are used.
-// FIXME(pg-catalog): This maps PostgreSQL type names to Turso or SQLite type names by hand. A pg_type lookup replaces this.
+/// Translate the catalog type into the declaration core stores. A user
+/// type already carries its schema key from the connection's resolver.
 pub fn map_pg_type(pg_type: &str, params: &[i64]) -> Option<PgTypeMapping> {
-    // Check for array types first
-    if pg_type.ends_with("[]") || (pg_type.starts_with('_') && !is_mangled_name(pg_type)) {
-        let (base, dims) = if pg_type.ends_with("[]") {
-            // Count and strip all trailing [] (handles text[][] etc.)
-            let trimmed = pg_type.trim_end_matches("[]");
-            let dims = (pg_type.len() - trimmed.len()) / 2;
-            (trimmed, dims as u32)
-        } else {
-            // Strip leading _ (PG internal array notation) → 1 dimension
-            (&pg_type[1..], 1u32)
-        };
-        // Recursively map the base type as a scalar
-        let scalar = map_pg_type(base, params)?;
-        return Some(PgTypeMapping {
-            type_name: scalar.type_name,
-            array_dimensions: scalar.array_dimensions + dims,
-            type_params: scalar.type_params,
-        });
+    let base = pg_type.trim_end_matches("[]");
+    let mut dimensions = u32::try_from((pg_type.len() - base.len()) / 2).ok()?;
+    if crate::names::is_mangled_name(base) {
+        return Some(PgTypeMapping::array(base, dimensions));
     }
-
-    let type_name = match pg_type.to_uppercase().as_str() {
-        // Types with Turso custom type equivalents
-        "BOOLEAN" | "BOOL" => "boolean".into(),
-        "SMALLINT" | "INT2" => "smallint".into(),
-        "BIGINT" | "INT8" => "bigint".into(),
-        "UUID" => "uuid".into(),
-        "CHAR" => "char".into(),
-        "DATE" => "date".into(),
-        "TIME" => "time".into(),
-        "TIMESTAMP" => "timestamp".into(),
-        "TIMESTAMPTZ" => "timestamptz".into(),
-        "BYTEA" => "bytea".into(),
-        "INET" => "inet".into(),
-        "JSON" => "json".into(),
-        "JSONB" => "jsonb".into(),
-
-        // Parametric types — return base name + params separately
-        "VARCHAR" | "BPCHAR" => {
-            let name = if pg_type.eq_ignore_ascii_case("varchar") {
-                "varchar"
-            } else {
-                "bpchar"
-            };
-            return match params.first() {
-                Some(_) => Some(PgTypeMapping::with_params(name, params.to_vec())),
-                None => Some(PgTypeMapping::scalar(name)),
-            };
-        }
-        "NUMERIC" | "DECIMAL" => {
-            return match params {
-                [p, s] => Some(PgTypeMapping::with_params("numeric", vec![*p, *s])),
-                [p] => Some(PgTypeMapping::with_params("numeric", vec![*p, 0])),
-                _ => Some(PgTypeMapping::scalar("numeric")),
-            };
-        }
-
-        "INTEGER" | "INT" | "INT4" | "SERIAL" | "SERIAL4" => "int4".into(),
-        "BIGSERIAL" | "SERIAL8" => "bigint".into(),
-        "SMALLSERIAL" | "SERIAL2" => "smallint".into(),
-
-        // Base types (no Turso custom type needed)
-        "REAL" | "FLOAT4" => "float4".into(),
-        "DOUBLE PRECISION" | "FLOAT8" => "float8".into(),
-        "TEXT" => "TEXT".into(),
-        "BLOB" => "BLOB".into(),
-
-        // Network types → custom types for proper PG wire OIDs
-        "CIDR" => "cidr".into(),
-        "MACADDR" => "macaddr".into(),
-        "MACADDR8" => "macaddr8".into(),
-        // tursopg has no type of its own for these, and a column stored as
-        // another type would have the wrong type.
-        "POINT" | "LINE" | "LSEG" | "BOX" | "PATH" | "POLYGON" | "CIRCLE" | "XML" | "TSVECTOR"
-        | "TSQUERY" | "MONEY" | "BIT" | "VARBIT" => return None,
-        "OID" => "oid".into(),
-        "NAME" => "name".into(),
-        "REGCLASS" => "regclass".into(),
-        "REGTYPE" => "regtype".into(),
-        "REGPROC" | "REGPROCEDURE" | "REGOPER" | "REGOPERATOR" | "REGCONFIG" | "REGDICTIONARY"
-        | "REGNAMESPACE" | "REGROLE" => return None,
-
-        // Unknown types pass through as-is (e.g. user-defined enums).
-        // The custom type system will validate at CREATE TABLE time.
-        _ => pg_type.to_lowercase(),
+    let name = base.to_ascii_lowercase();
+    // SERIAL is a column declaration shorthand, not a catalog type.
+    let scalar = match name.as_str() {
+        "serial" | "serial4" => "int4",
+        "bigserial" | "serial8" => "int8",
+        "smallserial" | "serial2" => "int2",
+        "blob" => return Some(PgTypeMapping::array("BLOB", dimensions)),
+        other => other,
     };
-
+    let Some(row) = crate::builtin_type(scalar) else {
+        return Some(PgTypeMapping::array(name, dimensions));
+    };
+    let element = if let Some(element) = row.array_element() {
+        if dimensions != 0 {
+            return None;
+        }
+        dimensions = 1;
+        element
+    } else {
+        if dimensions != 0 && row.typarray == 0 {
+            return None;
+        }
+        row
+    };
+    // Core stores these types under their SQL spellings.
+    let stored = match element.typname {
+        "bool" => "boolean",
+        "int2" => "smallint",
+        "int8" => "bigint",
+        "text" => "TEXT",
+        name => name,
+    };
+    let type_params = match element.typmodin_function() {
+        Some("varchartypmodin" | "bpchartypmodin") => params.to_vec(),
+        Some("numerictypmodin") => match params {
+            [precision] => vec![*precision, 0],
+            [_, _] => params.to_vec(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
     Some(PgTypeMapping {
-        type_name,
-        array_dimensions: 0,
-        type_params: vec![],
+        type_name: stored.to_owned(),
+        array_dimensions: dimensions,
+        type_params,
     })
 }
 
@@ -9220,7 +9180,7 @@ impl PostgreSQLTranslator {
         let type_name = self.type_target_name(
             &alter.type_name,
             self.statement_target_location(),
-            TypeResolution::Existing,
+            TypeResolution::Existing { dimensions: 0 },
         )?;
         let check_label = |label: &str| {
             if label.len() > MAX_IDENTIFIER_BYTES {

@@ -1,6 +1,6 @@
 //! PostgreSQL's name type.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use turso_core::ast;
 use turso_core::types::{Conversion, Order, Subscript, TextInput, Type};
 use turso_core::{Result, Value};
@@ -82,7 +82,7 @@ fn name_encode(value: &Value, _params: &[Value]) -> Result<Value> {
     }
 }
 
-impl RegisteredType for Name {
+impl TypeCodec for Name {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("name")
     }

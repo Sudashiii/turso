@@ -1,6 +1,6 @@
 //! PostgreSQL's bpchar, the type of `char(n)`.
 
-use super::{type_param, FormatName, RegisteredType};
+use super::{type_param, FormatName, TypeCodec};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use turso_core::ast;
@@ -13,7 +13,7 @@ use turso_core::{Value, ValueRef};
 #[derive(Debug, Clone, Copy)]
 pub struct BpChar;
 
-impl RegisteredType for BpChar {
+impl TypeCodec for BpChar {
     fn format_name(&self) -> FormatName {
         FormatName::BpChar
     }

@@ -161,7 +161,7 @@ impl FunctionTypeUse {
 }
 
 pub use identifier_list::split_identifier_string;
-pub use type_name::{parse_type_name, WrittenTypeName};
+pub use type_name::{builtin_type, parse_type_name, WrittenTypeName};
 
 /// Parse a PostgreSQL SQL statement using pg_query
 pub fn parse(sql: &str) -> Result<ParseResult, ParseError> {

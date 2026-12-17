@@ -86,6 +86,17 @@ impl PgType {
         });
         INDEX.get(&namespace)?.get(name).copied()
     }
+
+    /// Vectors have typelem too. Only an array has a link back from its element.
+    pub fn array_element(&self) -> Option<&'static Self> {
+        let element = Self::by_oid(self.typelem)?;
+        (element.typarray == self.oid).then_some(element)
+    }
+
+    /// The implementation PostgreSQL calls to parse a type modifier.
+    pub fn typmodin_function(&self) -> Option<&'static str> {
+        PgProc::by_oid(self.typmodin).map(|proc| proc.prosrc)
+    }
 }
 
 /// Whether the object with the oid `oid` in the catalog with the oid

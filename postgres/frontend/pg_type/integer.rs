@@ -1,7 +1,7 @@
 //! PostgreSQL's integer types: smallint (int2), integer (int4) and bigint
 //! (int8).
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::schema::{
@@ -318,7 +318,7 @@ fn int8_cast(value: &Value, _params: &[Value]) -> Result<Value> {
     IntegerType::Int8.cast(value)
 }
 
-impl RegisteredType for IntegerType {
+impl TypeCodec for IntegerType {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(match self {
             IntegerType::Int2 => "smallint",

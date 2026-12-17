@@ -135,6 +135,20 @@ pub(crate) fn written_type_name(type_name: &TypeName) -> Option<WrittenTypeName>
     })
 }
 
+/// Resolve a built-in declaration. The grammar normalizes SQL spellings
+/// such as smallint. A direct lookup keeps the internal name "char".
+pub fn builtin_type(name: &str) -> Option<&'static turso_pg_catalog::PgType> {
+    use turso_pg_catalog::{PgType, PG_CATALOG_NAMESPACE};
+    if let Some(row) = PgType::by_name(PG_CATALOG_NAMESPACE, name) {
+        return Some(row);
+    }
+    let alias = parse_type_name(name).ok()?;
+    if alias.schema.is_some() || alias.array_dimensions != 0 || !alias.modifiers.is_empty() {
+        return None;
+    }
+    PgType::by_name(PG_CATALOG_NAMESPACE, &alias.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_type_name, WrittenTypeName};

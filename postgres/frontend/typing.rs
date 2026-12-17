@@ -1,6 +1,7 @@
 //! The type of an expression, by the rules of SQLite.
 
-use crate::resolve::{resolve_call_result, ArgType, CallResult, PgCatalog};
+use crate::resolve::{resolve_call_result, ArgType, CallResult};
+use crate::type_catalog::{self, SchemaTypes};
 use turso_core::ast;
 use turso_core::dialect::{
     array_valued_type, cast_type, field_type, first_and_third_arguments, iif_values, is_domain,
@@ -195,9 +196,11 @@ fn registered_type_of(ty: ast::TypeId, typer: &ExprTyper) -> ExprType {
 }
 
 fn registered(typer: &ExprTyper, name: &str) -> ExprType {
+    let row = turso_pg_catalog::PgType::by_name(turso_pg_catalog::PG_CATALOG_NAMESPACE, name)
+        .expect("a built-in expression has a pg_type row");
     typer
-        .registered_type(name)
-        .unwrap_or_else(|| panic!("the schema registers {name}"))
+        .registered_type(row.typname)
+        .unwrap_or_else(|| panic!("missing execution descriptor for {name}"))
 }
 
 fn binary_type(
@@ -307,9 +310,6 @@ fn function_type(
 /// type of every argument is known. The arguments of an ordered-set aggregate
 /// are its arguments and then the sorted expressions, as in `pg_proc`.
 ///
-/// FIXME(pg-numeric-wire): the engine's functions return an integer or a real
-/// where pg_proc says numeric, and the server describes numeric as float8.
-///
 /// FIXME(pg-catalog): `declared_function_type` hand-codes the result types of
 /// functions. It is asked first, and this answers for every call that it
 /// leaves untyped. A rule of `declared_function_type` goes away when this
@@ -320,14 +320,14 @@ fn pg_proc_type(name: &str, args: &[&ast::Expr], typer: &ExprTyper) -> Option<Ex
         .map(|arg| pg_proc_argument_type(arg, typer))
         .collect::<Option<Vec<_>>>()?;
     match resolve_call_result(
-        &PgCatalog,
+        &SchemaTypes(typer.schema()),
         crate::resolve::FunctionName::built_in(name.to_ascii_lowercase().as_str()),
         &types,
     )? {
         CallResult::Argument(index) => Some(argument_without_domain(args[index], typer)),
         CallResult::Type(result) => {
-            let row = turso_pg_catalog::PgType::by_oid(u32::try_from(result).ok()?)?;
-            typer.registered_type(row.typname)
+            let row = type_catalog::by_oid(typer.schema(), result)?;
+            descriptor(typer.schema(), &row)
         }
     }
 }
@@ -347,12 +347,13 @@ fn pg_proc_argument_type(arg: &ast::Expr, typer: &ExprTyper) -> Option<ArgType> 
     match argument_without_domain(arg, typer) {
         ExprType::Untyped | ExprType::Null => Some(ArgType::Unknown),
         ExprType::Custom { type_def, .. } => {
-            crate::catalog::builtin_type_oid(type_def.stored_name()).map(ArgType::Known)
+            type_catalog::declared(typer.schema(), type_def.stored_name())
+                .map(|row| ArgType::Known(row.oid.into()))
         }
         ExprType::Array { element, .. } => match element.as_ref() {
             ExprType::Custom { type_def, .. } => {
-                let element = crate::catalog::builtin_type_oid(type_def.stored_name())?;
-                let array = i64::from(crate::pg_type::built_in_type(element)?.catalog().typarray);
+                let element = type_catalog::declared(typer.schema(), type_def.stored_name())?;
+                let array = i64::from(element.typarray);
                 (array != 0).then_some(ArgType::Known(array))
             }
             _ => None,
@@ -491,13 +492,9 @@ fn declared_return_type(
         ReturnType::Blob => ExprType::Builtin(BuiltinType::Blob),
         // A function may name a type created with CREATE TYPE that this
         // schema doesn't have; then nothing is known about its values.
-        ReturnType::Custom(type_name) => match typer.schema().get_type_def_unchecked(type_name) {
-            Some(type_def) => ExprType::Custom {
-                type_def: Arc::clone(type_def),
-                params: Vec::new(),
-            },
-            None => ExprType::Unknown,
-        },
+        ReturnType::Custom(type_name) => type_catalog::declared(typer.schema(), type_name)
+            .and_then(|row| descriptor(typer.schema(), &row))
+            .unwrap_or(ExprType::Unknown),
         // An array of the type of the array argument: array_prepend(element,
         // array) and array_cat(array1, array2) take it second when the first
         // is not one.
@@ -687,13 +684,23 @@ fn negated_type(ty: ExprType) -> ExprType {
 /// The type a function returns. Unlike a CAST target, a custom type needs no
 /// arguments: `numeric_add` returns a numeric of any precision and scale.
 fn call_result_type(type_name: &ast::Type, schema: &Schema) -> ExprType {
-    match schema.get_type_def_unchecked(&type_name.name) {
-        Some(type_def) => ExprType::Custom {
-            type_def: Arc::clone(type_def),
-            params: Vec::new(),
-        },
-        None => cast_type(type_name, schema),
-    }
+    type_catalog::declared(schema, &type_name.name)
+        .and_then(|row| descriptor(schema, &row))
+        .unwrap_or_else(|| cast_type(type_name, schema))
+}
+
+/// Core stores built-in execution descriptors by catalog name and user
+/// descriptors by namespace and name. Only pg_type decides identity.
+fn descriptor(schema: &Schema, row: &turso_pg_catalog::PgType<&str>) -> Option<ExprType> {
+    let type_def = if row.typnamespace == turso_pg_catalog::PG_CATALOG_NAMESPACE {
+        schema.get_type_def_unchecked(row.typname)
+    } else {
+        schema.type_by_key(&type_catalog::key(row))
+    }?;
+    Some(ExprType::Custom {
+        type_def: Arc::clone(type_def),
+        params: Vec::new(),
+    })
 }
 
 /// The result of SQLite's arithmetic: `INTEGER + INTEGER` is an integer, an

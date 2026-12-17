@@ -19,7 +19,7 @@ mod unit;
 mod zone_argument;
 mod zones;
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::{sqlstate_error, sqlstate_error_with_hint};
 use crate::time_zone::session_zone;
 pub(crate) use arithmetic::{
@@ -146,7 +146,7 @@ impl Type for DateTime {
     }
 }
 
-impl RegisteredType for DateTime {
+impl TypeCodec for DateTime {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(match self {
             DateTime::Date => "date",

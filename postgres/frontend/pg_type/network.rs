@@ -5,7 +5,7 @@
 //! src/backend/utils/adt/inet_net_pton.c and `pg_inet_net_ntop` of
 //! src/port/inet_net_ntop.c.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -87,7 +87,7 @@ impl Type for Network {
     }
 }
 
-impl RegisteredType for Network {
+impl TypeCodec for Network {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(self.type_name())
     }

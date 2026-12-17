@@ -1,6 +1,6 @@
 //! PostgreSQL's bytea type.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::types::{Order, TextInput, Type};
@@ -55,7 +55,7 @@ fn bytea_input(text: &str) -> Result<Value> {
     Ok(Value::from_slice(&bytes)?)
 }
 
-impl RegisteredType for Bytea {
+impl TypeCodec for Bytea {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("bytea")
     }

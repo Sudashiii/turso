@@ -1,6 +1,6 @@
 //! PostgreSQL's text.
 
-use super::{type_param, FormatName, RegisteredType};
+use super::{type_param, FormatName, TypeCodec};
 use turso_core::ast;
 use turso_core::types::{Order, TextInput, Type};
 use turso_core::Value;
@@ -9,7 +9,7 @@ use turso_core::Value;
 #[derive(Debug, Clone, Copy)]
 pub struct Text;
 
-impl RegisteredType for Text {
+impl TypeCodec for Text {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("text")
     }

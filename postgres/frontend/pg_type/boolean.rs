@@ -1,6 +1,6 @@
 //! PostgreSQL's boolean type.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use crate::functions::parse_pg_bool;
 use turso_core::ast;
@@ -113,7 +113,7 @@ fn bool_cast(value: &Value, _params: &[Value]) -> Result<Value> {
     }
 }
 
-impl RegisteredType for Boolean {
+impl TypeCodec for Boolean {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("boolean")
     }

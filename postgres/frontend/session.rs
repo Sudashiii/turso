@@ -2100,9 +2100,7 @@ fn creates_type_with_free_name(conn: &Connection, stmt: &ast::Stmt) -> bool {
     let ast::Stmt::CreateType { type_name, .. } = stmt else {
         return false;
     };
-    conn.current_schema()
-        .get_type_def_unchecked(type_name)
-        .is_none()
+    crate::type_catalog::declared(&conn.current_schema(), type_name).is_none()
 }
 
 /// Core reports a name whose namespace does not exist as a missing

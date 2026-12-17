@@ -1,6 +1,6 @@
 //! PostgreSQL's macaddr and macaddr8 types.
 
-use super::{is_c_space, FormatName, RegisteredType};
+use super::{is_c_space, FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
@@ -81,7 +81,7 @@ impl Type for MacAddress {
     }
 }
 
-impl RegisteredType for MacAddress {
+impl TypeCodec for MacAddress {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(self.type_name())
     }

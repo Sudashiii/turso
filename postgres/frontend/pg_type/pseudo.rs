@@ -2,7 +2,6 @@
 //! types of expressions and of function results, which no column or domain
 //! has.
 
-use super::{FormatName, RegisteredType};
 use turso_core::ast;
 use turso_core::types::{Order, Type};
 
@@ -35,11 +34,5 @@ impl Type for Pseudo {
 
     fn order(&self) -> Order {
         Order::Stored
-    }
-}
-
-impl RegisteredType for Pseudo {
-    fn format_name(&self) -> FormatName {
-        FormatName::Plain(self.0)
     }
 }

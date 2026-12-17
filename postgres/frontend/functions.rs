@@ -2931,7 +2931,7 @@ pub(crate) fn validate_pg_input(
     // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal (see `Type::input`).
     let oid = ty.element_oid;
     let builtin = turso_pg_catalog::PgType::by_oid(oid as u32);
-    if builtin.is_some() && crate::pg_type::built_in_type(oid).is_none() {
+    if builtin.is_some_and(|row| row.typtype != 'p' && crate::pg_type::codec(row).is_none()) {
         return Err(sqlstate_error(
             SQLSTATE_FEATURE_NOT_SUPPORTED,
             format!("type \"{}\" is not supported", ty.written_name),

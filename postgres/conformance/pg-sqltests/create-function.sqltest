@@ -6935,3 +6935,15 @@ test call-of-a-function-whose-body-calls-a-function-of-a-dropped-schema-errors {
 expect error {
     schema "app" does not exist
 }
+
+test nonexistent-regdatabase-function {
+    CREATE FUNCTION bad(x regdatabase) RETURNS int LANGUAGE SQL AS 'SELECT 1';
+}
+@sqlstate 42704
+expect error {}
+
+test function-parameter-unknown-array {
+    CREATE FUNCTION bad(x void[]) RETURNS int LANGUAGE SQL AS 'SELECT 1';
+}
+@sqlstate 42704
+expect error {}

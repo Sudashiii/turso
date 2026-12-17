@@ -1,7 +1,5 @@
-//! The types of the PostgreSQL frontend: the built-in types that it registers
-//! in place of the types of core, and the lookup of the types that are not
-//! built in, which are the custom types of a schema and the row types of its
-//! relations.
+//! PostgreSQL type names and properties come from pg_type. The input
+//! function of a catalog row selects the engine implementation.
 
 mod boolean;
 mod bpchar;
@@ -102,59 +100,13 @@ use std::sync::Arc;
 use turso_core::schema::SchemaBuilder;
 use turso_core::types::{Order, TextInput, Type};
 use turso_core::{Connection, LimboError, Result};
+use turso_pg_catalog::{PgProc, PgType, PG_TYPE};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_FEATURE_NOT_SUPPORTED, SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_SYNTAX_ERROR,
 };
 use turso_pg_parser::ParseError;
 
-/// What information_schema.columns says about the size of the values of a type: the
-/// length, the precision, the scale and the radix of the digits.
-///
-/// FIXME(pg-information-schema): PostgreSQL keeps these facts in the helper functions of
-/// `information_schema.sql` (`_pg_char_max_length`, `_pg_numeric_precision` and others), as
-/// open lists of type oids, and `pg_type` has no column for them. They are on the row of
-/// the type here, so that the one list of types says them. Running `information_schema.sql`
-/// replaces them. The FIXME on `InformationSchemaColumnsTable` says what that needs.
-#[derive(Clone, Copy)]
-pub(crate) enum InformationSchemaFacts {
-    None,
-    /// A character type without a length.
-    Text,
-    /// A character type with a length, which is in the modifier.
-    CharacterWithLength,
-    /// An integer of `precision` bits.
-    Integer {
-        precision: i64,
-    },
-    /// A float with `precision` bits in its mantissa.
-    Float {
-        precision: i64,
-    },
-    Numeric,
-    Date,
-    /// A time with a fraction of a second, which has a precision in its modifier.
-    Timestamp,
-}
-
-/// The implementations that the frontend registers for a built-in type.
-pub(crate) struct BuiltInType {
-    pub(crate) oid: i64,
-    /// The type that the frontend registers in the schema, in place of the
-    /// type that core registers under the same name. A pseudo-type is
-    /// registered too, and says so with `Type::is_pseudo`.
-    pub(crate) support: &'static dyn RegisteredType,
-    pub(crate) information_schema: InformationSchemaFacts,
-}
-
-impl BuiltInType {
-    pub(crate) fn catalog(&self) -> &'static turso_pg_catalog::PgType {
-        turso_pg_catalog::PgType::by_oid(self.oid as u32)
-            .expect("each registered type has a pg_type row")
-    }
-}
-
-/// How PostgreSQL prints the name of a type, as `format_type` does.
-#[derive(Clone, Copy)]
+/// How PostgreSQL prints a type with its modifier.
 pub(crate) enum FormatName {
     /// The same name for every modifier, such as `integer`.
     Plain(&'static str),
@@ -199,9 +151,8 @@ fn type_param(name: &str, ty: &str) -> turso_core::ast::TypeParam {
     }
 }
 
-/// A type that the frontend registers. It says how PostgreSQL prints its
-/// name, because it is the one place that knows the type.
-pub(crate) trait RegisteredType: Type {
+/// Engine operations for values of a catalog type.
+pub(crate) trait TypeCodec: Type {
     fn format_name(&self) -> FormatName;
 
     /// The type modifier that the modifiers written after the name of the type
@@ -266,97 +217,25 @@ impl From<InvalidModifier> for ParseError {
 /// oid `oid` make, `None` when there are none or the type takes none. Fails
 /// with 22023 when the type does not allow the modifiers.
 pub(crate) fn type_modifier(oid: i64, modifiers: &[i64]) -> Result<Option<i64>, InvalidModifier> {
-    match built_in_type(oid) {
-        Some(ty) if !modifiers.is_empty() => ty.support.type_modifier(modifiers),
+    match built_in_type(oid).and_then(codec) {
+        Some(ty) if !modifiers.is_empty() => ty.type_modifier(modifiers),
         _ => Ok(None),
     }
 }
 
-macro_rules! built_in_types {
-    ($((
-        $oid:literal, $support:expr, $information_schema:expr
-    ),)*) => {
-        [$(BuiltInType {
-            oid: $oid,
-            support: $support,
-            information_schema: $information_schema,
-        },)*]
-    };
-}
-
-/// Executable implementations indexed by their pg_type OID.
-static BUILT_IN_TYPES: [BuiltInType; 55] = built_in_types! {
-    (16, &boolean::Boolean, InformationSchemaFacts::None),
-    (17, &bytea::Bytea, InformationSchemaFacts::None),
-    (18, &byte_char::ByteChar, InformationSchemaFacts::None),
-    (19, &name::Name, InformationSchemaFacts::None),
-    (20, &IntegerType::Int8, InformationSchemaFacts::Integer { precision: 64 }),
-    (21, &IntegerType::Int2, InformationSchemaFacts::Integer { precision: 16 }),
-    (22, &vector::Vector::Int2, InformationSchemaFacts::None),
-    (23, &IntegerType::Int4, InformationSchemaFacts::Integer { precision: 32 }),
-    (24, &oid_alias::OidAlias::Proc, InformationSchemaFacts::None),
-    (25, &Text, InformationSchemaFacts::Text),
-    (26, &oid::Oid, InformationSchemaFacts::None),
-    (30, &vector::Vector::Oid, InformationSchemaFacts::None),
-    (114, &json::Json, InformationSchemaFacts::None),
-    (650, &network::Network::Cidr, InformationSchemaFacts::None),
-    (700, &float::Float4, InformationSchemaFacts::Float { precision: 24 }),
-    // FIXME(pg-catalog): A function of a float4 or float8 has no registered result type, so its result is written as a plain REAL. Result types from pg_proc give it the type.
-    (701, &float::Float8, InformationSchemaFacts::Float { precision: 53 }),
-    (774, &macaddr::MacAddress::Eight, InformationSchemaFacts::None),
-    (829, &macaddr::MacAddress::Six, InformationSchemaFacts::None),
-    (869, &network::Network::Inet, InformationSchemaFacts::None),
-    (1042, &BpChar, InformationSchemaFacts::CharacterWithLength),
-    (1043, &Varchar, InformationSchemaFacts::CharacterWithLength),
-    (1082, &datetime::DateTime::Date, InformationSchemaFacts::Date),
-    (1083, &datetime::DateTime::Time, InformationSchemaFacts::Timestamp),
-    (1114, &datetime::DateTime::Timestamp, InformationSchemaFacts::Timestamp),
-    (1184, &datetime::DateTime::TimestampTz, InformationSchemaFacts::Timestamp),
-    (1186, &datetime::interval::IntervalType, InformationSchemaFacts::Timestamp),
-    (1700, &NumericType, InformationSchemaFacts::Numeric),
-    (2205, &oid_alias::OidAlias::Class, InformationSchemaFacts::None),
-    (2206, &oid_alias::OidAlias::Type, InformationSchemaFacts::None),
-    (32, &pseudo::Pseudo("pg_ddl_command"), InformationSchemaFacts::None),
-    (269, &pseudo::Pseudo("table_am_handler"), InformationSchemaFacts::None),
-    (325, &pseudo::Pseudo("index_am_handler"), InformationSchemaFacts::None),
-    (705, &pseudo::Pseudo("unknown"), InformationSchemaFacts::None),
-    (2249, &pseudo::Pseudo("record"), InformationSchemaFacts::None),
-    (2275, &pseudo::Pseudo("cstring"), InformationSchemaFacts::None),
-    (2277, &pseudo::Pseudo("anyarray"), InformationSchemaFacts::None),
-    (2278, &pseudo::Pseudo("void"), InformationSchemaFacts::None),
-    (2279, &pseudo::Pseudo("trigger"), InformationSchemaFacts::None),
-    (2280, &pseudo::Pseudo("language_handler"), InformationSchemaFacts::None),
-    (2281, &pseudo::Pseudo("internal"), InformationSchemaFacts::None),
-    (2283, &pseudo::Pseudo("anyelement"), InformationSchemaFacts::None),
-    (2776, &pseudo::Pseudo("anynonarray"), InformationSchemaFacts::None),
-    (3115, &pseudo::Pseudo("fdw_handler"), InformationSchemaFacts::None),
-    (3310, &pseudo::Pseudo("tsm_handler"), InformationSchemaFacts::None),
-    (3500, &pseudo::Pseudo("anyenum"), InformationSchemaFacts::None),
-    (3831, &pseudo::Pseudo("anyrange"), InformationSchemaFacts::None),
-    (3838, &pseudo::Pseudo("event_trigger"), InformationSchemaFacts::None),
-    (4537, &pseudo::Pseudo("anymultirange"), InformationSchemaFacts::None),
-    (4538, &pseudo::Pseudo("anycompatiblemultirange"), InformationSchemaFacts::None),
-    (5077, &pseudo::Pseudo("anycompatible"), InformationSchemaFacts::None),
-    (5078, &pseudo::Pseudo("anycompatiblearray"), InformationSchemaFacts::None),
-    (5079, &pseudo::Pseudo("anycompatiblenonarray"), InformationSchemaFacts::None),
-    (5080, &pseudo::Pseudo("anycompatiblerange"), InformationSchemaFacts::None),
-    (2950, &uuid::Uuid, InformationSchemaFacts::None),
-    (3802, &json::Jsonb, InformationSchemaFacts::None),
-};
-
 /// The name of a built-in type. A type can have a catalog entry even
 /// when the engine cannot read its values.
 pub(crate) fn type_format_name(oid: i64, typmod: Option<i64>) -> Option<String> {
-    use turso_pg_catalog::{PgNamespace, PgType, PG_CATALOG_NAMESPACE};
+    use turso_pg_catalog::{PgNamespace, PG_CATALOG_NAMESPACE};
     let row = PgType::by_oid(oid.try_into().ok()?)?;
-    if let Some(element) = array_element(row) {
+    if let Some(element) = row.array_element() {
         return Some(format!(
             "{}[]",
             type_format_name(element.oid.into(), typmod)?
         ));
     }
-    if let Some(ty) = built_in_type(oid) {
-        return Some(ty.support.format_name().render(typmod));
+    if let Some(ty) = codec(row) {
+        return Some(ty.format_name().render(typmod));
     }
     let name = turso_pg_parser::quote_identifier(row.typname);
     if row.typnamespace != PG_CATALOG_NAMESPACE {
@@ -376,43 +255,82 @@ pub(crate) fn type_format_name(oid: i64, typmod: Option<i64>) -> Option<String> 
     })
 }
 
-/// Vectors also have typelem, but only arrays have a link back from
-/// their element.
-fn array_element(row: &turso_pg_catalog::PgType) -> Option<&'static turso_pg_catalog::PgType> {
-    let element = turso_pg_catalog::PgType::by_oid(row.typelem)?;
-    (element.typarray == row.oid).then_some(element)
+/// Read the built-in row even if the engine cannot execute its input function.
+pub(crate) fn built_in_type(oid: i64) -> Option<&'static PgType> {
+    PgType::by_oid(oid.try_into().ok()?)
 }
 
-/// The built-in type whose pg_type row has `oid`.
-pub(crate) fn built_in_type(oid: i64) -> Option<&'static BuiltInType> {
-    BUILT_IN_TYPES.iter().find(|ty| ty.oid == oid)
+/// Build core's execution descriptors from the catalog. Arrays use the
+/// descriptor of their element and a dimension count.
+pub(crate) fn with_catalog_types(mut builder: SchemaBuilder) -> Result<SchemaBuilder> {
+    for row in &PG_TYPE {
+        if row.typnamespace != turso_pg_catalog::PG_CATALOG_NAMESPACE {
+            continue;
+        }
+        // Core reserves ANY for an unconstrained storage class. Giving it
+        // a pseudo-type descriptor breaks conversions through that class.
+        if row.typtype == 'p' && row.typname != "any" && row.array_element().is_none() {
+            builder = builder.builtin_type(&pseudo::Pseudo(row.typname))?;
+        } else if let Some(ty) = codec(row) {
+            builder = builder.builtin_type(ty)?;
+        }
+    }
+    Ok(builder)
 }
 
-/// The built-in type whose array has the pg_type row with `oid`.
-pub(crate) fn built_in_array_element(oid: i64) -> Option<&'static BuiltInType> {
-    let row = turso_pg_catalog::PgType::by_oid(oid.try_into().ok()?)?;
-    built_in_type(i64::from(array_element(row)?.oid))
-}
-
-/// Adds the types that the frontend registers to `builder`. Each one replaces
-/// the type that core registered under the same name.
-pub(crate) fn register_builtin_types(builder: SchemaBuilder) -> Result<SchemaBuilder> {
-    BUILT_IN_TYPES
-        .iter()
-        .try_fold(builder, |builder, ty| builder.builtin_type(ty.support))
-}
-
-/// Look up the implementation of pg_type.typinput. The catalog can
-/// describe an input function that the frontend does not implement.
+/// The implementation of the input function of a built-in type.
 pub fn type_input(oid: i64) -> Option<TextInput> {
-    let row = turso_pg_catalog::PgType::by_oid(oid.try_into().ok()?)?;
-    // The input of a named composite or an array needs a descriptor.
-    // A codec for the function's declared result cannot read that type.
-    let input = turso_pg_catalog::PgProc::by_oid(row.typinput)?;
+    codec(built_in_type(oid)?)?.input()
+}
+
+pub(crate) fn codec(row: &PgType) -> Option<&'static dyn TypeCodec> {
+    implementation(row).map(|(_, codec)| codec)
+}
+
+/// Dispatch on pg_proc.prosrc. A shared function such as record_in or
+/// array_in cannot read a concrete row or array without a descriptor.
+pub(crate) fn implementation(
+    row: &PgType,
+) -> Option<(crate::casts::CastType, &'static dyn TypeCodec)> {
+    use crate::casts::CastType;
+    let input = PgProc::by_oid(row.typinput)?;
     if input.prorettype != row.oid {
         return None;
     }
-    built_in_type(oid)?.support.input()
+    Some(match input.prosrc {
+        "boolin" => (CastType::Bool, &boolean::Boolean),
+        "byteain" => (CastType::Bytea, &bytea::Bytea),
+        "charin" => (CastType::Char, &byte_char::ByteChar),
+        "namein" => (CastType::Name, &name::Name),
+        "int8in" => (CastType::Int8, &IntegerType::Int8),
+        "int2in" => (CastType::Int2, &IntegerType::Int2),
+        "int2vectorin" => (CastType::Int2Vector, &vector::Vector::Int2),
+        "int4in" => (CastType::Int4, &IntegerType::Int4),
+        "regprocin" => (CastType::RegProc, &oid_alias::OidAlias::Proc),
+        "textin" => (CastType::Text, &Text),
+        "oidin" => (CastType::Oid, &oid::Oid),
+        "oidvectorin" => (CastType::OidVector, &vector::Vector::Oid),
+        "json_in" => (CastType::Json, &json::Json),
+        "cidr_in" => (CastType::Cidr, &network::Network::Cidr),
+        "float4in" => (CastType::Float4, &float::Float4),
+        "float8in" => (CastType::Float8, &float::Float8),
+        "macaddr8_in" => (CastType::MacAddr8, &macaddr::MacAddress::Eight),
+        "macaddr_in" => (CastType::MacAddr, &macaddr::MacAddress::Six),
+        "inet_in" => (CastType::Inet, &network::Network::Inet),
+        "bpcharin" => (CastType::BpChar, &BpChar),
+        "varcharin" => (CastType::Varchar, &Varchar),
+        "date_in" => (CastType::Date, &datetime::DateTime::Date),
+        "time_in" => (CastType::Time, &datetime::DateTime::Time),
+        "timestamp_in" => (CastType::Timestamp, &datetime::DateTime::Timestamp),
+        "timestamptz_in" => (CastType::TimestampTz, &datetime::DateTime::TimestampTz),
+        "interval_in" => (CastType::Interval, &datetime::interval::IntervalType),
+        "numeric_in" => (CastType::Numeric, &NumericType),
+        "regclassin" => (CastType::RegClass, &oid_alias::OidAlias::Class),
+        "regtypein" => (CastType::RegType, &oid_alias::OidAlias::Type),
+        "uuid_in" => (CastType::Uuid, &uuid::Uuid),
+        "jsonb_in" => (CastType::Jsonb, &json::Jsonb),
+        _ => return None,
+    })
 }
 
 /// The INPUT of the built-in type that a column declared as `declared_type`
@@ -420,8 +338,8 @@ pub fn type_input(oid: i64) -> Option<TextInput> {
 /// that stores text, such as `name`, and for a name of no built-in type.
 pub(crate) fn input_of_type_that_stores_no_text(declared_type: &str) -> Option<TextInput> {
     let ty = built_in_type(crate::catalog::pg_type_oid(declared_type)?)?;
-    (!ty.support.base().eq_ignore_ascii_case("text"))
-        .then(|| type_input(ty.oid))
+    (!codec(ty)?.base().eq_ignore_ascii_case("text"))
+        .then(|| type_input(ty.oid.into()))
         .flatten()
 }
 
@@ -459,12 +377,10 @@ pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<Nam
         Ok(element)
     };
     let element_oid = match resolved {
-        ResolvedType::BuiltIn(row) | ResolvedType::OnlyInPostgres(row) => {
-            match array_element(row) {
-                Some(element) => array(element.oid)?,
-                None => row.oid,
-            }
-        }
+        ResolvedType::BuiltIn(row) => match row.array_element() {
+            Some(element) => array(element.oid)?,
+            None => row.oid,
+        },
         ResolvedType::UserArray(element) => array(element)?,
         ResolvedType::User(key) | ResolvedType::RowOfRelation(key) => {
             crate::type_catalog::by_key(&conn.current_schema(), &key)
@@ -481,7 +397,7 @@ pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<Nam
                 None,
             ));
         }
-        if built_in_type(element_oid).is_none() {
+        if built_in_type(element_oid).and_then(codec).is_none() {
             return Err(sqlstate_error(
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
                 format!("type modifiers for {written_name} are not supported"),
@@ -503,7 +419,7 @@ pub(crate) fn lookup_type_name(conn: &Arc<Connection>, text: &str) -> Result<Nam
 /// as the 10 of `varchar(10)`. None for a type that takes no modifier.
 pub(crate) fn type_modifier_input(oid: i64) -> Option<&'static str> {
     let row = turso_pg_catalog::PgType::by_oid(u32::try_from(oid).ok()?)?;
-    turso_pg_catalog::PgProc::by_oid(row.typmodin).map(|function| function.proname)
+    row.typmodin_function()
 }
 
 /// Whether an array of the type with the pg_type oid `oid` can hold its
@@ -511,7 +427,9 @@ pub(crate) fn type_modifier_input(oid: i64) -> Option<&'static str> {
 /// its own, such as numeric or bpchar, has no array.
 pub(crate) fn has_array_form(oid: i64) -> bool {
     built_in_type(oid)
-        .is_some_and(|ty| !ty.support.is_pseudo() && !matches!(ty.support.order(), Order::Own(_)))
+        .filter(|row| row.typarray != 0)
+        .and_then(codec)
+        .is_some_and(|ty| !matches!(ty.order(), Order::Own(_)))
 }
 
 /// Refuses the modifiers written after the type `name` of a column or a cast:
@@ -552,47 +470,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pseudo_type_of_postgres_is_registered_as_one() {
-        for row in turso_pg_catalog::PG_TYPE.iter() {
-            let is_array = row.typname.starts_with('_');
-            if row.typtype != 'p' || is_array || row.typname == "any" {
-                continue;
-            }
-            let ty = BUILT_IN_TYPES
-                .iter()
-                .find(|ty| ty.catalog().typname == row.typname)
-                .unwrap_or_else(|| panic!("{} has no row in BUILT_IN_TYPES", row.typname));
-            assert!(
-                ty.support.is_pseudo(),
-                "{} is not a pseudo-type",
-                row.typname
+    fn every_catalog_type_has_a_name_even_without_a_codec() {
+        for row in &turso_pg_catalog::PG_TYPE {
+            assert_eq!(
+                crate::catalog::pg_type_name(row.oid.into()),
+                Some(row.typname)
             );
         }
     }
 
     #[test]
-    fn built_in_types_have_the_typtype_of_the_catalog() {
-        for ty in BUILT_IN_TYPES.iter() {
-            let row = turso_pg_catalog::PG_TYPE
-                .iter()
-                .find(|row| i64::from(row.oid) == ty.oid)
-                .unwrap_or_else(|| panic!("{} is not in the catalog", ty.catalog().typname));
-            assert_eq!(
-                ty.support.is_pseudo(),
-                row.typtype == 'p',
-                "{}",
-                ty.catalog().typname
-            );
+    fn pseudo_types_except_the_any_storage_class_have_descriptors() {
+        let schema = with_catalog_types(SchemaBuilder::new().unwrap())
+            .unwrap()
+            .build();
+        for row in &PG_TYPE {
+            if row.typtype == 'p' && row.typname != "any" && row.array_element().is_none() {
+                let ty = schema.get_type_def_unchecked(row.typname).unwrap();
+                assert!(ty.is_pseudo, "{}", row.typname);
+                assert!(!has_array_form(row.oid.into()));
+            }
         }
     }
 
     #[test]
     fn stored_names_resolve_to_their_catalog_oids() {
-        for ty in &BUILT_IN_TYPES {
-            let name = ty.support.name();
+        for row in &PG_TYPE {
+            let Some(ty) = codec(row) else { continue };
+            let name = ty.name();
             assert_eq!(
                 crate::catalog::builtin_type_oid(name),
-                Some(ty.oid),
+                Some(row.oid.into()),
                 "{name}"
             );
         }
@@ -614,28 +522,20 @@ mod tests {
     }
 
     #[test]
-    fn each_registered_input_implements_the_catalog_function() {
-        for ty in &BUILT_IN_TYPES {
-            let proc = turso_pg_catalog::PgProc::by_oid(ty.catalog().typinput).unwrap();
-            match (ty.support.input(), type_input(ty.oid)) {
+    fn each_codec_implements_the_catalog_function() {
+        for row in &PG_TYPE {
+            let Some(ty) = codec(row) else { continue };
+            let (cast, _) = implementation(row).unwrap();
+            assert_eq!(cast.name(), row.typname);
+            let proc = PgProc::by_oid(row.typinput).unwrap();
+            assert_eq!(proc.prorettype, row.oid, "{}", row.typname);
+            match (ty.input(), type_input(row.oid.into())) {
                 (Some(expected), Some(input)) => {
-                    assert_eq!(proc.prorettype, ty.oid as u32, "{}", ty.catalog().typname);
-                    assert!(
-                        std::ptr::fn_addr_eq(input, expected),
-                        "{}",
-                        ty.catalog().typname
-                    );
+                    assert!(std::ptr::fn_addr_eq(input, expected), "{}", row.typname)
                 }
                 (None, None) => (),
-                _ => panic!("input mismatch for {}", ty.catalog().typname),
+                _ => panic!("input mismatch for {}", row.typname),
             }
-        }
-    }
-
-    #[test]
-    fn a_pseudo_type_has_no_array_form() {
-        for ty in BUILT_IN_TYPES.iter().filter(|ty| ty.support.is_pseudo()) {
-            assert!(!has_array_form(ty.oid), "{}", ty.catalog().typname);
         }
     }
 }

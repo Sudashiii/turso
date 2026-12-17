@@ -1,6 +1,6 @@
 //! PostgreSQL's int2vector and oidvector.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::type_ordering::TypeOrdering;
@@ -202,7 +202,7 @@ impl Type for Vector {
     }
 }
 
-impl RegisteredType for Vector {
+impl TypeCodec for Vector {
     fn format_name(&self) -> FormatName {
         FormatName::Plain(Vector::name(*self))
     }

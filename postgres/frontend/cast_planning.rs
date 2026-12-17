@@ -369,18 +369,6 @@ fn table_cast(
     };
     let target = match cast_rule(target, target_place)? {
         CastRule::Table(target) => target,
-        // FIXME(pg-catalog): The translator lowers a CAST to numeric without a
-        // modifier to a CAST to REAL, which the engine decides. A cast from
-        // jsonb has its own rules (`from_jsonb`), and a date or a timestamp
-        // has no cast to numeric, so those are the casts of `CASTS` to
-        // numeric. A numeric type that needs no modifier removes this case.
-        CastRule::Engine
-            if target_place == NamePlace::CastTarget
-                && is_lowered_numeric(target)
-                && (is_jsonb(source()) || is_time_type(source())) =>
-        {
-            Numeric
-        }
         CastRule::Engine if is_numeric(source()) && is_engine_named(target, target_place) => {
             return Err(sqlstate_error(
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -431,13 +419,6 @@ fn array_to_vector_error(source: &TypeRef, target: CastType) -> LimboError {
     )
 }
 
-/// Whether `target` is the REAL that a CAST to numeric without a modifier is
-/// lowered to.
-fn is_lowered_numeric(target: &TypeRef) -> bool {
-    target.array_dimensions == 0
-        && matches!(&target.identity, TypeIdentity::Name(name) if name.eq_ignore_ascii_case("real"))
-}
-
 /// Whether `target` is a SQLite type name, or a built-in type whose casts the
 /// engine decides, and not a domain or an enum.
 fn is_engine_named(target: &TypeRef, place: NamePlace) -> bool {
@@ -445,7 +426,7 @@ fn is_engine_named(target: &TypeRef, place: NamePlace) -> bool {
         && matches!(&target.identity, TypeIdentity::Name(name)
         if {
             let name = name.to_ascii_lowercase();
-            is_lowered_type_name(&name, place) || ENGINE_RULE_TYPES.contains(&name.as_str())
+            is_lowered_type_name(&name, place) || uses_engine_cast(&name)
         })
 }
 
@@ -454,27 +435,6 @@ fn is_numeric(source: CastSource) -> bool {
         CastSource::Typed(source, _) => {
             source.array_dimensions == 0
                 && matches!(&source.identity, TypeIdentity::Registered(type_def) if type_def.stored_name() == "numeric")
-        }
-        _ => false,
-    }
-}
-
-fn is_time_type(source: CastSource) -> bool {
-    match source {
-        CastSource::Typed(source, _) => {
-            source.array_dimensions == 0
-                && matches!(&source.identity, TypeIdentity::Registered(type_def)
-                    if matches!(type_def.stored_name(), "date" | "timestamp" | "timestamptz" | "interval"))
-        }
-        _ => false,
-    }
-}
-
-fn is_jsonb(source: CastSource) -> bool {
-    match source {
-        CastSource::Typed(source, _) => {
-            source.array_dimensions == 0
-                && matches!(&source.identity, TypeIdentity::Registered(type_def) if type_def.stored_name() == "jsonb")
         }
         _ => false,
     }
@@ -596,7 +556,7 @@ enum CastRule {
 }
 
 /// Who decides a cast from or to `ty`. Every type is in one of four groups:
-/// a type of `CASTS`, a type of `ENGINE_RULE_TYPES`, a type that is not
+/// a type of `CASTS`, a type whose casts core decides, a type that is not
 /// built in, or a built-in type that tursopg cannot cast, which fails with
 /// 0A000. `place` says where the name of a type that is not registered is
 /// written.
@@ -615,7 +575,7 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
         // and typbasetype, let this lookup decide them.
         TypeIdentity::Registered(type_def) if !type_def.is_builtin => return Ok(CastRule::Engine),
         TypeIdentity::Registered(type_def) => (
-            registered_cast_type(type_def.stored_name()),
+            CastType::from_name(type_def.stored_name()),
             type_def.stored_name().to_ascii_lowercase(),
         ),
         TypeIdentity::Name(name) => {
@@ -623,13 +583,13 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
             if is_lowered_type_name(&name, place) {
                 return Ok(CastRule::Engine);
             }
-            (named_cast_type(&name, place), name)
+            (named_cast_type(&name), name)
         }
     };
     if let Some(cast_type) = cast_type {
         return Ok(CastRule::Table(cast_type));
     }
-    if ENGINE_RULE_TYPES.contains(&name.as_str()) {
+    if uses_engine_cast(&name) {
         return Ok(CastRule::Engine);
     }
     Err(sqlstate_error(
@@ -637,46 +597,6 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
         format!("casts of type {name} are not supported"),
         None,
     ))
-}
-
-/// The type of `CASTS` that is the built-in registered type `name`. A
-/// registered type has one name here, whatever alias the statement wrote and
-/// wherever it wrote it.
-fn registered_cast_type(name: &str) -> Option<CastType> {
-    Some(match name {
-        "smallint" => Int2,
-        "int4" => Int4,
-        "bigint" => Int8,
-        "boolean" => Bool,
-        "oid" => Oid,
-        "regclass" => RegClass,
-        "uuid" => Uuid,
-        "name" => Name,
-        "text" => Text,
-        "regtype" => RegType,
-        "regproc" => RegProc,
-        "int2vector" => Int2Vector,
-        "oidvector" => OidVector,
-        "bytea" => Bytea,
-        "date" => Date,
-        "time" => Time,
-        "timestamp" => Timestamp,
-        "timestamptz" => TimestampTz,
-        "interval" => Interval,
-        "json" => Json,
-        "jsonb" => Jsonb,
-        "float4" => Float4,
-        "float8" => Float8,
-        "macaddr" => MacAddr,
-        "macaddr8" => MacAddr8,
-        "inet" => Inet,
-        "cidr" => Cidr,
-        "numeric" => Numeric,
-        "varchar" => Varchar,
-        "bpchar" => BpChar,
-        "char" => Char,
-        _ => return None,
-    })
 }
 
 /// Where the name of a type that is not registered is written. The translator
@@ -692,42 +612,13 @@ enum NamePlace {
     Value,
 }
 
-/// FIXME(pg-catalog): This guesses a PostgreSQL type from the name of a type that is not registered. Core gives an expression the SQLite name of its type, so the same name is a different type in a different place. Once text is a registered type, as the integer types and floats are, they are read by `registered_cast_type`, and this function and `NamePlace` go away.
-/// The type of `CASTS` that the lowercase name `name` of a type that is not
-/// registered stands for.
-fn named_cast_type(name: &str, place: NamePlace) -> Option<CastType> {
-    use NamePlace::{CastTarget, Column, Value};
-    Some(match (name, place) {
-        // FIXME(pg-catalog): An integer written in the statement and the result of a function have no registered type, and core types them INTEGER. They are read as int4, also when PostgreSQL types them bigint, so `count(*)::boolean` is accepted where PostgreSQL has no cast from bigint. The target type still checks its range. Result types from pg_proc, and a literal typed by its size, give the expression its real type.
-        ("integer", Value) => Int4,
-        ("bytea", _) => Bytea,
-        // FIXME(pg-catalog): A money column is REAL in the schema, and core names the result of a function that PostgreSQL types float8 or numeric REAL. Both are read as float8. Result types from pg_proc, and a registered money type, give them their real type.
-        ("real", Column | Value) => Float8,
-        // A decimal literal, which core types NUMERIC.
-        ("numeric", Value) => Numeric,
-        // FIXME(pg-catalog): The translator lowers a CAST to xml, bit, varbit, tsvector and tsquery to a CAST to TEXT, so all of them are cast as text here. Registered types that keep their name in the CAST replace this.
-        ("text", _) => Text,
-        (_, Column | CastTarget | Value) => return None,
-    })
+/// A primitive expression carries a storage class, so it uses the same
+/// catalog lookup as a stored declaration.
+fn named_cast_type(name: &str) -> Option<CastType> {
+    let oid = crate::catalog::pg_type_oid(name)?;
+    CastType::from_name(crate::catalog::pg_type_name(oid)?)
 }
 
-/// FIXME(pg-catalog): These built-in types have no rows in `CASTS`, so the engine decides their casts by `Dialect::text_input_types_refuse_other_kinds` and `check_cast_from_text_input_type` of core, and by the CAST function of the type. A type moves from this list to `CASTS` when its pg_cast rows and their conversions are written: time first. bytea and the reg types other than regclass and regtype need a registered type first. The list is empty when every built-in type is in pg_type and pg_cast.
-/// The built-in types whose casts the engine decides.
-const ENGINE_RULE_TYPES: &[&str] = &[
-    "time",
-    "regprocedure",
-    "regoper",
-    "regoperator",
-    "regconfig",
-    "regdictionary",
-    "regnamespace",
-    "regrole",
-    "regcollation",
-];
-
-/// FIXME(pg-catalog): These are SQLite type names that the translator writes for PostgreSQL types `named_cast_type` cannot tell apart: an INTEGER column is a reg type or an array of oids, a CAST to INTEGER is a cast to one of those or to a serial type, a CAST to REAL is a cast to money, and BLOB is bytea. The engine casts them as it did before. Registered bytea and reg types, whose names reach the cast, replace this.
-/// Whether the lowercase `name`, written at `place`, is a SQLite type name
-/// that stands for a PostgreSQL type whose casts the engine decides.
 fn is_lowered_type_name(name: &str, place: NamePlace) -> bool {
     match name {
         "integer" => place != NamePlace::Value,
@@ -735,4 +626,14 @@ fn is_lowered_type_name(name: &str, place: NamePlace) -> bool {
         "blob" | "any" => true,
         _ => false,
     }
+}
+
+/// Core handles arrays and types binary compatible with oid that have
+/// no native conversion yet.
+fn uses_engine_cast(name: &str) -> bool {
+    let Some(row) = turso_pg_parser::builtin_type(name) else {
+        return false;
+    };
+    row.array_element().is_some()
+        || (crate::pg_type::codec(row).is_none() && crate::operators::is_oid_alias(row.oid.into()))
 }

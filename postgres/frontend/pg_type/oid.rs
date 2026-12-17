@@ -1,7 +1,7 @@
 //! PostgreSQL's oid type.
 
 use super::integer::{integer_text_out_of_range, read_integer_text, IntegerSpelling};
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::types::{Conversion, Order, TextInput, Type};
@@ -72,7 +72,7 @@ pub(crate) fn check_oid_range(value: &Value) -> Result<Value> {
     }
 }
 
-impl RegisteredType for Oid {
+impl TypeCodec for Oid {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("oid")
     }

@@ -555,37 +555,40 @@ fn classify_type(type_name: &TypeName) -> Result<TypeClass, ParseError> {
         [schema, name] => (Some(schema), name),
         _ => return Err(ParseError::not_supported("a cross-database reference")),
     };
-    let is_built_in_schema = schema.is_none_or(|schema| schema == "pg_catalog");
-    let class = if !is_built_in_schema {
-        None
-    } else if POLYMORPHIC_TYPES.contains(&name.as_str()) {
-        Some(TypeClass::Polymorphic(name.clone()))
-    } else if name == "any" {
-        // "any" is a keyword, so PostgreSQL quotes it.
-        Some(TypeClass::Pseudo("\"any\"".to_string()))
-    } else if PSEUDO_TYPES.contains(&name.as_str()) {
-        Some(TypeClass::Pseudo(name.clone()))
-    } else if BASE_TYPES.contains(&name.as_str()) {
-        Some(TypeClass::Base)
-    } else {
-        None
-    };
-    let not_built_in = TypeClass::NotBuiltIn {
+    let namespace = schema.map_or("pg_catalog", String::as_str);
+    let row = turso_pg_catalog::PG_NAMESPACE
+        .iter()
+        .find(|ns| ns.nspname == namespace)
+        .and_then(|ns| turso_pg_catalog::PgType::by_name(ns.oid, name));
+    let unresolved = || TypeClass::NotBuiltIn {
         schema: schema.cloned(),
         name: name.clone(),
     };
-    if type_name.array_bounds.is_empty() {
-        return Ok(class.unwrap_or(not_built_in));
-    }
-    // PostgreSQL has arrays of base types and of some pseudo-types, such as
-    // record[], but not of polymorphic types.
-    Ok(match class {
-        Some(TypeClass::Base) => TypeClass::Array(type_name_text(type_name)?),
-        Some(TypeClass::Pseudo(name)) => {
-            TypeClass::Pseudo(name + &"[]".repeat(type_name.array_bounds.len()))
+    let Some(row) = row else {
+        return Ok(unresolved());
+    };
+    if !type_name.array_bounds.is_empty() {
+        if row.typarray == 0 {
+            return Ok(unresolved());
         }
-        _ => not_built_in,
-    })
+        if row.typtype == 'p' {
+            return Ok(TypeClass::Pseudo(type_name_text(type_name)?));
+        }
+        return Ok(TypeClass::Array(type_name_text(type_name)?));
+    }
+    if row.typtype == 'p' {
+        if turso_pg_typing::resolve::catalog::is_polymorphic_type(row.oid.into()) {
+            return Ok(TypeClass::Polymorphic(name.clone()));
+        }
+        return Ok(TypeClass::Pseudo(crate::quote_identifier(row.typname)));
+    }
+    if row.typnamespace != turso_pg_catalog::PG_CATALOG_NAMESPACE || row.typtype == 'c' {
+        return Ok(unresolved());
+    }
+    if row.array_element().is_some() {
+        return Ok(TypeClass::Array(type_name_text(type_name)?));
+    }
+    Ok(TypeClass::Base)
 }
 
 /// The type name as PostgreSQL writes it in an error about a type that does
@@ -597,131 +600,3 @@ fn type_name_text(type_name: &TypeName) -> Result<String, ParseError> {
     }
     Ok(text)
 }
-
-// FIXME(pg-catalog): the three lists that follow were copied by hand from
-// pg_type, and they must follow the PostgreSQL version of pg_query. They are
-// also one of three places that say what a type name is. The FIXME in
-// postgres/frontend/pg_type.rs gives the plan for one type lookup.
-
-/// The types that stand for the types of a function's arguments.
-const POLYMORPHIC_TYPES: &[&str] = &[
-    "anyelement",
-    "anyarray",
-    "anynonarray",
-    "anyenum",
-    "anyrange",
-    "anymultirange",
-    "anycompatible",
-    "anycompatiblearray",
-    "anycompatiblenonarray",
-    "anycompatiblerange",
-    "anycompatiblemultirange",
-];
-
-/// The pseudo-types that are not polymorphic.
-const PSEUDO_TYPES: &[&str] = &[
-    "any",
-    "cstring",
-    "internal",
-    "language_handler",
-    "fdw_handler",
-    "table_am_handler",
-    "index_am_handler",
-    "tsm_handler",
-    "record",
-    "trigger",
-    "event_trigger",
-    "pg_ddl_command",
-    "void",
-    "unknown",
-];
-
-/// The built-in base, range and multirange types, by the names pg_query
-/// gives them: `int` is `int4` and `double precision` is `float8`, for
-/// example. It lists regdatabase, which the pg_type of PostgreSQL 18 does not
-/// have.
-const BASE_TYPES: &[&str] = &[
-    "bool",
-    "int2",
-    "int4",
-    "int8",
-    "float4",
-    "float8",
-    "numeric",
-    "money",
-    "text",
-    "varchar",
-    "bpchar",
-    "char",
-    "name",
-    "bytea",
-    "uuid",
-    "date",
-    "time",
-    "timetz",
-    "timestamp",
-    "timestamptz",
-    "interval",
-    "json",
-    "jsonb",
-    "xml",
-    "inet",
-    "cidr",
-    "macaddr",
-    "macaddr8",
-    "bit",
-    "varbit",
-    "oid",
-    "regclass",
-    "regtype",
-    "regproc",
-    "regprocedure",
-    "regnamespace",
-    "regrole",
-    "point",
-    "line",
-    "lseg",
-    "box",
-    "path",
-    "polygon",
-    "circle",
-    "tsvector",
-    "tsquery",
-    "gtsvector",
-    "jsonpath",
-    "refcursor",
-    "aclitem",
-    "int2vector",
-    "oidvector",
-    "tid",
-    "xid",
-    "xid8",
-    "cid",
-    "pg_lsn",
-    "pg_snapshot",
-    "txid_snapshot",
-    "regoper",
-    "regoperator",
-    "regconfig",
-    "regdictionary",
-    "regcollation",
-    "regdatabase",
-    "pg_node_tree",
-    "pg_ndistinct",
-    "pg_dependencies",
-    "pg_mcv_list",
-    "pg_brin_bloom_summary",
-    "pg_brin_minmax_multi_summary",
-    "int4range",
-    "int8range",
-    "numrange",
-    "daterange",
-    "tsrange",
-    "tstzrange",
-    "int4multirange",
-    "int8multirange",
-    "nummultirange",
-    "datemultirange",
-    "tsmultirange",
-    "tstzmultirange",
-];

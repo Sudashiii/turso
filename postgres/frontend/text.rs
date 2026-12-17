@@ -56,12 +56,13 @@ impl TextType {
     }
 
     fn of_special_name(name: &str) -> Option<Self> {
-        match name.to_ascii_uppercase().as_str() {
-            "TIMESTAMPTZ" => Some(TextType::TimestampTz),
-            "REGCLASS" => Some(TextType::RegClass),
-            "REGPROC" => Some(TextType::RegProc),
-            "REGTYPE" => Some(TextType::RegType),
-            "INT2VECTOR" | "OIDVECTOR" => Some(TextType::Vector),
+        let row = crate::pg_type::built_in_type(crate::catalog::pg_type_oid(name)?)?;
+        match turso_pg_catalog::PgProc::by_oid(row.typoutput)?.prosrc {
+            "timestamptz_out" => Some(TextType::TimestampTz),
+            "regclassout" => Some(TextType::RegClass),
+            "regprocout" => Some(TextType::RegProc),
+            "regtypeout" => Some(TextType::RegType),
+            "int2vectorout" | "oidvectorout" => Some(TextType::Vector),
             _ => None,
         }
     }

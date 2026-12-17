@@ -1,6 +1,6 @@
 //! PostgreSQL's json type.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use crate::functions::{invalid_json, jsonb_text};
 use turso_core::ast;
@@ -44,7 +44,7 @@ impl Type for Json {
     }
 }
 
-impl RegisteredType for Json {
+impl TypeCodec for Json {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("json")
     }
@@ -130,7 +130,7 @@ impl Type for Jsonb {
     }
 }
 
-impl RegisteredType for Jsonb {
+impl TypeCodec for Jsonb {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("jsonb")
     }

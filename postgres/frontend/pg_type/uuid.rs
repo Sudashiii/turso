@@ -1,6 +1,6 @@
 //! PostgreSQL's uuid type.
 
-use super::{FormatName, RegisteredType};
+use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use turso_core::ast;
 use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
@@ -155,7 +155,7 @@ fn uuid_to_string(uuid: &[u8; UUID_LEN]) -> String {
     text
 }
 
-impl RegisteredType for Uuid {
+impl TypeCodec for Uuid {
     fn format_name(&self) -> FormatName {
         FormatName::Plain("uuid")
     }

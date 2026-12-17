@@ -6,8 +6,8 @@ use crate::catalog::{pg_type_category, pg_type_name, pg_type_oid};
 use crate::error::{sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::{built_in_input_error, format_type, undefined_operator_of};
 use crate::pg_type::{
-    built_in_array_element, built_in_type, type_input, DateOperator, FloatOperator, FloatType,
-    IntegerOperator, IntegerType, IntervalOperator,
+    built_in_type, type_input, DateOperator, FloatOperator, FloatType, IntegerOperator,
+    IntegerType, IntervalOperator,
 };
 use turso_core::ast;
 use turso_core::dialect::{
@@ -1450,7 +1450,11 @@ pub(crate) fn common_type_name(
             None,
         ));
     }
-    Ok(pg_type_name(chosen))
+    // This hook emits a scalar cast. An array needs its element type
+    // and dimensions, which core already keeps on the expression.
+    Ok(built_in_type(chosen)
+        .filter(|row| row.array_element().is_none())
+        .map(|row| row.typname))
 }
 
 /// Fails as `select_common_type` does when an input is an enum and another
@@ -1711,7 +1715,7 @@ fn checked_registered_type(ty: &ast::Type) -> Option<Checked> {
 /// `None` when it has no array.
 fn array_type_oid(element: i64) -> Option<i64> {
     built_in_type(element)
-        .map(|ty| i64::from(ty.catalog().typarray))
+        .map(|ty| i64::from(ty.typarray))
         .filter(|&oid| oid != 0)
 }
 
@@ -1788,50 +1792,31 @@ fn check_operator(op: &str, types: &[Option<i64>], guesses: Guesses) -> Result<(
     Err(undefined_operator_of(op, &names))
 }
 
-/// FIXME(pg-catalog): `OPERATORS` has no rows for interval, time, arrays and enums, nor for the operators of inet other than its comparisons, and for a comparison of date with timestamp or timestamptz (which tursopg refuses with 0A000), so an operand of those types is not checked. Once pg_operator has all 799 rows, every operand is checked and a type with no row is an error.
-/// FIXME(pg-catalog): The rule that regclass and regtype take the operators of oid is hand-coded here and in `fits`, `choose_operator` and `choose_list_operator`, by the type's name. PostgreSQL has no `pg_operator` rows for them: it takes those of oid through the binary-coercible `pg_cast` row from regclass to oid. A lookup of the implicit casts of `pg_cast` from an operand type to a type that has rows replaces this.
-/// The types whose operators are decided by the rows of `OPERATORS`. Varchar
-/// and bpchar have no rows of their own: they take the operators of text.
-/// Regclass and regtype have none either: they take the operators of oid. Json has no rows,
-/// because PostgreSQL has no comparison of json: a comparison with a json
-/// operand finds no operator. Only the comparisons of json and jsonb are
-/// decided here, and `jsonb - x` in `jsonb_operator_choice`. text[] is listed
-/// for the row of `jsonb - text[]`.
-const CHECKED_TYPES: [i64; 33] = [
-    BOOL,
-    BYTEA,
-    CHAR,
-    NAME,
-    OID,
-    REGCLASS,
-    REGTYPE,
-    INT2,
-    INT4,
-    INT8,
-    FLOAT4,
-    FLOAT8,
-    NUMERIC,
-    TEXT,
-    BPCHAR,
-    VARCHAR,
-    ANYNONARRAY,
-    ANYARRAY,
-    ANYCOMPATIBLE,
-    ANYCOMPATIBLEARRAY,
-    DATE,
-    TIME,
-    TIMESTAMP,
-    TIMESTAMPTZ,
-    INTERVAL,
-    UUID,
-    CIDR,
-    INET,
-    MACADDR,
-    MACADDR8,
-    JSON,
-    JSONB,
-    TEXT_ARRAY,
-];
+/// The operator planner can check operands of implemented signatures.
+/// Include binary coercions to those types and json, whose comparisons
+/// must report a missing operator.
+static CHECKED_TYPES: std::sync::LazyLock<std::collections::HashSet<i64>> =
+    std::sync::LazyLock::new(|| {
+        let mut types: std::collections::HashSet<_> = OPERATORS
+            .iter()
+            .flat_map(|op| [op.left, op.right])
+            .filter(|oid| *oid != NONE)
+            .collect();
+        for cast in &turso_pg_catalog::PG_CAST {
+            if cast.castmethod == 'b'
+                && cast.castcontext == 'i'
+                && types.contains(&i64::from(cast.casttarget))
+                && built_in_type(cast.castsource.into())
+                    .and_then(crate::pg_type::codec)
+                    .is_some()
+                && implicitly_casts(cast.castsource.into(), cast.casttarget.into())
+            {
+                types.insert(cast.castsource.into());
+            }
+        }
+        types.insert(JSON);
+        types
+    });
 
 /// FIXME(pg-catalog): This hand-codes the implicit casts of pg_cast, which is not filled yet: a type is taken to cast implicitly to every type of its typcategory. A lookup in a pg_cast table replaces this.
 /// FIXME(pg-catalog): The engine gives the type text to a uuid, json or jsonb value that a function returns. So an operand that the engine typed text is taken to be of any string, network or user-defined type, and only its comparisons are decided: those types have other operators in pg_operator that are not rows here. A registered text is exact. A type for each value, from pg_type, replaces this.
@@ -1899,7 +1884,11 @@ fn polymorphic_takes(expected: i64, operand: Option<i64>) -> bool {
 /// type. An operand of unknown type agrees with any.
 fn polymorphic_types_agree(row: &Operator, given: [Option<i64>; 2], guesses: Guesses) -> bool {
     let given = given.map(|oid| oid.filter(|&oid| !(guesses.text && oid == TEXT)));
-    let element_of = |array: i64| built_in_array_element(array).map(|ty| ty.oid);
+    let element_of = |array: i64| {
+        built_in_type(array)
+            .and_then(|ty| ty.array_element())
+            .map(|ty| i64::from(ty.oid))
+    };
     let mut array_type = None;
     let mut element_type = None;
     let mut compatible = vec![];
@@ -1953,8 +1942,20 @@ fn guesses(types: &[Option<Checked>]) -> Guesses {
 }
 
 /// Whether the type is one of the reg types that take the operators of oid.
-fn is_oid_alias(oid: i64) -> bool {
-    oid == REGCLASS || oid == REGTYPE
+pub(crate) fn is_oid_alias(oid: i64) -> bool {
+    static ALIASES: std::sync::LazyLock<std::collections::HashSet<i64>> =
+        std::sync::LazyLock::new(|| {
+            turso_pg_catalog::PG_CAST
+                .iter()
+                .filter(|cast| {
+                    i64::from(cast.castsource) == OID
+                        && cast.castmethod == 'b'
+                        && cast.castcontext == 'i'
+                })
+                .map(|cast| i64::from(cast.casttarget))
+                .collect()
+        });
+    ALIASES.contains(&oid)
 }
 
 /// An oid and a reg type have the same typcategory as the integers but take
@@ -1987,7 +1988,7 @@ fn casts_wrapping(operand: Option<&Checked>, wanted: i64) -> bool {
 /// Whether the type `oid` is the preferred type of its category (`typispreferred`
 /// of its pg_type row).
 fn is_preferred_type(oid: i64) -> bool {
-    crate::pg_type::built_in_type(oid).is_some_and(|ty| ty.catalog().typispreferred)
+    crate::pg_type::built_in_type(oid).is_some_and(|ty| ty.typispreferred)
 }
 
 fn cast_type_of(oid: i64) -> Option<CastType> {
@@ -2021,8 +2022,6 @@ const NAME: i64 = 19;
 pub(crate) const TEXT: i64 = 25;
 const OID: i64 = 26;
 const JSON: i64 = 114;
-const REGCLASS: i64 = 2205;
-const REGTYPE: i64 = 2206;
 const FLOAT4: i64 = 700;
 pub(crate) const FLOAT8: i64 = 701;
 const CIDR: i64 = 650;
@@ -2044,7 +2043,6 @@ const ANYELEMENT: i64 = 2283;
 const ANYCOMPATIBLE: i64 = 5077;
 const ANYCOMPATIBLEARRAY: i64 = 5078;
 const ANYCOMPATIBLENONARRAY: i64 = 5079;
-const VARCHAR: i64 = 1043;
 const TEXT_ARRAY: i64 = 1009;
 
 macro_rules! operators {
@@ -3140,7 +3138,7 @@ mod tests {
                 );
             }
         }
-        for oid in CHECKED_TYPES {
+        for &oid in CHECKED_TYPES.iter() {
             // PostgreSQL has no operator rows for regclass, varchar and
             // bpchar: they take the operators of the type that they cast to
             // implicitly, oid and text. Cidr takes those of inet. Json has no row because PostgreSQL

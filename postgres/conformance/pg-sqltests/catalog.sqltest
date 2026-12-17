@@ -3598,3 +3598,41 @@ expect {
     stock|t|c|t|_stock|t
     0
 }
+
+test regproc-column {
+    CREATE TABLE input_functions (fn regproc);
+    INSERT INTO input_functions VALUES ('int4in');
+    SELECT fn::oid, fn FROM input_functions;
+}
+expect {
+    42|int4in
+}
+
+test internal-array-cast {
+    SELECT '{1,2}'::_int4;
+}
+expect {
+    {1,2}
+}
+
+test regproc-array {
+    CREATE TABLE input_functions (fn regproc[]);
+    INSERT INTO input_functions VALUES ('{int4in}');
+    SELECT fn[1]::oid FROM input_functions;
+}
+expect {
+    42
+}
+
+test column-of-an-array-name-with-brackets {
+    CREATE TABLE v3 (c4 _int4[][][][][][][]);
+}
+@sqlstate 42704
+expect error {}
+
+test column-of-a-user-array-name-with-brackets {
+    CREATE TYPE mood AS ENUM ('ok');
+    CREATE TABLE reviews (rating _mood[]);
+}
+@sqlstate 42704
+expect error {}

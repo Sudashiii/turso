@@ -1,7 +1,7 @@
 use crate::functions::validate_pg_input;
 use crate::namespace::acl::{check_schema_usage, role_has_namespace_privilege};
 use crate::namespace::namespace_oid;
-use crate::pg_type::{built_in_type, InformationSchemaFacts};
+use crate::pg_type::built_in_type;
 use crate::roles::predefined::{predefined_role_by_oid, predefined_role_oid, predefined_roles};
 use crate::roles::{connection_roles, schema_roles, Role, RoleCatalog};
 use crate::type_catalog;
@@ -333,7 +333,7 @@ impl Dialect for PostgresDialect {
         if !enable_custom_types {
             return Ok(builder);
         }
-        crate::pg_type::register_builtin_types(builder)
+        crate::pg_type::with_catalog_types(builder)
     }
 
     fn register_native_extensions(&self, options: OpenOptions) -> OpenOptions {
@@ -1526,7 +1526,7 @@ pub(crate) fn is_system_table_name(name: &str) -> bool {
 /// Map a SQLite type string to a PostgreSQL type OID.
 /// Strips parenthesized parameters (e.g. `varchar(100)` -> `VARCHAR`) before matching.
 fn sqlite_type_to_pg_oid(ty_str: &str) -> i64 {
-    pg_type_oid(ty_str).unwrap_or(25) // default to text
+    pg_type_oid(ty_str).unwrap_or_else(|| builtin_type_oid("text").expect("pg_type contains text"))
 }
 
 /// The oid of the PostgreSQL type of a column declared as `ty_str`, or None
@@ -1537,34 +1537,25 @@ pub(crate) fn pg_type_oid(ty_str: &str) -> Option<i64> {
         None => ty_str,
     };
     let name = base.to_lowercase();
-    // FIXME(pg-catalog): The translator writes these SQLite names for types that it lowers: an oid or a serial as INTEGER, bytea as BLOB. A column keeps the PostgreSQL type when the translator stops lowering.
-    let lowered = match name.as_str() {
-        "integer" => Some(23),
-        "real" => Some(701),
-        "blob" => Some(17),
-        _ => None,
+    // Untyped engine expressions report a storage class. Choose its
+    // PostgreSQL spelling before looking up the catalog identity.
+    let name = match name.as_str() {
+        "integer" => "int4",
+        "real" => "float8",
+        "blob" => "bytea",
+        name => name,
     };
-    lowered.or_else(|| builtin_type_oid(&name))
+    builtin_type_oid(name)
 }
 
-/// A stored declaration can use a SQL spelling such as smallint.
-/// PostgreSQL's grammar maps it to int2. Storage classes carry no
-/// such information about the original declaration.
+/// A storage class alone does not identify the original declared type.
 pub(crate) fn builtin_type_oid(name: &str) -> Option<i64> {
-    use turso_pg_catalog::{PgType, PG_CATALOG_NAMESPACE};
-    if let Some(ty) = PgType::by_name(PG_CATALOG_NAMESPACE, name) {
-        return Some(i64::from(ty.oid));
-    }
-    if turso_core::types::StrictType::named(name).is_some() {
+    if turso_core::types::StrictType::named(name).is_some()
+        && turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, name).is_none()
+    {
         return None;
     }
-    let alias = turso_pg_parser::parse_type_name(name).ok()?;
-    if alias.schema.is_some() || alias.array_dimensions != 0 || !alias.modifiers.is_empty() {
-        return None;
-    }
-    Some(i64::from(
-        PgType::by_name(PG_CATALOG_NAMESPACE, &alias.name)?.oid,
-    ))
+    Some(turso_pg_parser::builtin_type(name)?.oid.into())
 }
 
 /// The oid of relation `name` of `namespace`, from its stored class row.
@@ -2250,13 +2241,15 @@ fn type_facts(type_oid: i64, typmod: i64) -> TypeFacts {
     let Some(ty) = built_in_type(type_oid) else {
         return TypeFacts::default();
     };
-    match ty.information_schema {
-        InformationSchemaFacts::None => TypeFacts::default(),
-        InformationSchemaFacts::Text => TypeFacts {
+    // FIXME(pg-information-schema): These cases implement the precision
+    // and length rules of the helper functions in information_schema.sql.
+    // Use those functions when the frontend can run the views.
+    match ty.typname {
+        "text" => TypeFacts {
             character_octet_length: Some(UNBOUNDED_CHARACTER_OCTETS),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::CharacterWithLength => TypeFacts {
+        "bpchar" | "varchar" => TypeFacts {
             character_maximum_length: (typmod > 4).then(|| typmod - 4),
             character_octet_length: Some(if typmod > 4 {
                 (typmod - 4) * UTF8_MAXIMUM_OCTETS
@@ -2265,28 +2258,28 @@ fn type_facts(type_oid: i64, typmod: i64) -> TypeFacts {
             }),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::Integer { precision } => TypeFacts {
-            numeric_precision: Some(precision),
+        "int2" | "int4" | "int8" => TypeFacts {
+            numeric_precision: Some(i64::from(ty.typlen) * 8),
             numeric_precision_radix: Some(2),
             numeric_scale: Some(0),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::Float { precision } => TypeFacts {
-            numeric_precision: Some(precision),
+        "float4" | "float8" => TypeFacts {
+            numeric_precision: Some(if ty.typlen == 4 { 24 } else { 53 }),
             numeric_precision_radix: Some(2),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::Numeric => TypeFacts {
+        "numeric" => TypeFacts {
             numeric_precision: (typmod >= 0).then(|| ((typmod - 4) >> 16) & 0xffff),
             numeric_precision_radix: Some(10),
             numeric_scale: (typmod >= 0).then(|| (typmod - 4) & 0xffff),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::Date => TypeFacts {
+        "date" => TypeFacts {
             datetime_precision: Some(0),
             ..TypeFacts::default()
         },
-        InformationSchemaFacts::Timestamp => TypeFacts {
+        "time" | "timestamp" | "timestamptz" | "interval" => TypeFacts {
             datetime_precision: Some(if typmod >= 0 {
                 typmod
             } else {
@@ -2294,6 +2287,7 @@ fn type_facts(type_oid: i64, typmod: i64) -> TypeFacts {
             }),
             ..TypeFacts::default()
         },
+        _ => TypeFacts::default(),
     }
 }
 
@@ -3559,9 +3553,9 @@ impl SnapshotRows for PgIndexesTable {
 // pg_type
 // ──────────────────────────────────────────────────────────────────────
 
-/// The scalar implementation a cast can name. Arrays carry dimensions separately.
+/// The catalog name, including types without an execution descriptor.
 pub(crate) fn pg_type_name(oid: i64) -> Option<&'static str> {
-    Some(built_in_type(oid)?.catalog().typname)
+    Some(built_in_type(oid)?.typname)
 }
 
 pub(crate) fn custom_type_name(conn: &Connection, oid: i64) -> Option<String> {
