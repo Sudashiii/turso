@@ -1112,14 +1112,14 @@ impl Workload for ScanSimCompareWorkload {
     }
 }
 
-pub const FK_SIM_PARENT: &str = "fk_parent";
+pub(crate) const FK_SIM_PARENT: &str = "fk_parent";
 /// Both foreign keys cascade on delete and update.
-pub const FK_SIM_CASCADE_CHILD: &str = "fk_child_cascade";
+pub(crate) const FK_SIM_CASCADE_CHILD: &str = "fk_child_cascade";
 /// The foreign key on `parent_id` sets NULL on delete and cascades on update. An index on
 /// `parent_id` makes parent changes probe the index instead of scanning this table. The foreign
 /// key on `parent_code` has no action, so a parent row with child rows by `code` cannot be
 /// deleted, and its `code` cannot change.
-pub const FK_SIM_SET_NULL_CHILD: &str = "fk_child_set_null";
+pub(crate) const FK_SIM_SET_NULL_CHILD: &str = "fk_child_set_null";
 const FK_SIM_CHILDREN: [&str; 2] = [FK_SIM_CASCADE_CHILD, FK_SIM_SET_NULL_CHILD];
 
 /// Small ranges of keys make transactions change the same parent and child rows.
