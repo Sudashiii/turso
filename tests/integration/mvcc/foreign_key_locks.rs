@@ -339,20 +339,73 @@ fn rolled_back_child_insert_does_not_block_a_parent_delete() {
 #[test]
 fn failed_child_insert_statement_does_not_block_a_parent_delete() {
     let db = parents_and_children("");
-    let child_writer = begin(&db);
     let parent_deleter = begin(&db);
+    let child_writer = begin(&db);
+    // A write that stays, so that the commit of `child_writer` is not
+    // read-only and keeps its locks.
+    child_writer
+        .execute("INSERT INTO child VALUES (30, 1, NULL)")
+        .unwrap();
     // The second row fails the primary key, so the statement takes back the
     // first row and its lock on parent 2.
     assert!(child_writer
         .execute("INSERT INTO child VALUES (20, 2, NULL), (10, 1, NULL)")
         .is_err());
+    child_writer.execute("COMMIT").unwrap();
 
     parent_deleter
         .execute("DELETE FROM parent WHERE id = 2")
         .unwrap();
     parent_deleter.execute("COMMIT").unwrap();
-    child_writer.execute("COMMIT").unwrap();
     assert_eq!(orphans(&db), Vec::<i64>::new());
+}
+
+#[test]
+fn rollback_to_a_savepoint_releases_only_the_locks_taken_after_it() {
+    let db = parents_and_children("ON DELETE CASCADE");
+    let deleter_of_1 = begin(&db);
+    let deleter_of_2 = begin(&db);
+    let child_writer = begin(&db);
+    child_writer
+        .execute("INSERT INTO child VALUES (20, 1, NULL)")
+        .unwrap();
+    child_writer.execute("SAVEPOINT s").unwrap();
+    child_writer
+        .execute("INSERT INTO child VALUES (21, 2, NULL)")
+        .unwrap();
+    child_writer.execute("ROLLBACK TO s").unwrap();
+    // ROLLBACK TO keeps the savepoint, so this round rolls back to the
+    // savepoint that the first round put back.
+    child_writer
+        .execute("INSERT INTO child VALUES (22, 2, NULL)")
+        .unwrap();
+    child_writer.execute("ROLLBACK TO s").unwrap();
+    child_writer.execute("COMMIT").unwrap();
+
+    deleter_of_2
+        .execute("DELETE FROM parent WHERE id = 2")
+        .unwrap();
+    deleter_of_2.execute("COMMIT").unwrap();
+    deleter_of_1
+        .execute("DELETE FROM parent WHERE id = 1")
+        .unwrap();
+    assert_row_lock_conflict(deleter_of_1.execute("COMMIT"));
+    assert_eq!(orphans(&db), Vec::<i64>::new());
+}
+
+#[test]
+fn parent_update_that_keeps_the_key_does_not_conflict_with_a_committed_child_insert() {
+    let db = parents_and_children("");
+    let updater = begin(&db);
+    connect(&db)
+        .execute("INSERT INTO child VALUES (20, 2, 'b')")
+        .unwrap();
+
+    updater
+        .execute("UPDATE parent SET name = 'zwei' WHERE id = 2")
+        .unwrap();
+    updater.execute("COMMIT").unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM child WHERE id = 20"), 1);
 }
 
 #[test]
@@ -379,29 +432,42 @@ fn parent_delete_after_the_child_writer_and_its_contemporaries_ended_checks_the_
 
 #[test]
 fn locks_on_parents_in_the_btree_conflict_like_locks_on_new_parents() {
-    let db = parents_and_children("");
-    connect(&db)
-        .execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        .unwrap();
+    // A child row of the rowid key, then one of the unique key alone, so that
+    // each kind of lock is the only one that can catch the conflict.
+    for (child_of_deleted_parent, child_of_kept_parent) in [
+        ("(20, 2, NULL)", "(21, 1, NULL)"),
+        ("(20, NULL, 'b')", "(21, NULL, 'a')"),
+    ] {
+        let db = parents_and_children("");
+        connect(&db)
+            .execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
 
-    let child_writer = begin(&db);
-    connect(&db)
-        .execute("DELETE FROM parent WHERE id = 2")
-        .unwrap();
-    assert_row_lock_conflict(child_writer.execute("INSERT INTO child VALUES (20, 2, 'a')"));
+        let child_writer = begin(&db);
+        connect(&db)
+            .execute("DELETE FROM parent WHERE id = 2")
+            .unwrap();
+        assert_row_lock_conflict(child_writer.execute(format!(
+            "INSERT INTO child VALUES {child_of_deleted_parent}"
+        )));
 
-    let parent_deleter = begin(&db);
-    connect(&db)
-        .execute("INSERT INTO child VALUES (21, 1, 'a')")
-        .unwrap();
-    parent_deleter
-        .execute("DELETE FROM child WHERE parent_id = 1")
-        .unwrap();
-    parent_deleter
-        .execute("DELETE FROM parent WHERE id = 1")
-        .unwrap();
-    assert_row_lock_conflict(parent_deleter.execute("COMMIT"));
-    assert_eq!(orphans(&db), Vec::<i64>::new());
+        let parent_deleter = begin(&db);
+        connect(&db)
+            .execute(format!("INSERT INTO child VALUES {child_of_kept_parent}"))
+            .unwrap();
+        parent_deleter
+            .execute("DELETE FROM child WHERE id = 10")
+            .unwrap();
+        parent_deleter
+            .execute("DELETE FROM parent WHERE id = 1")
+            .unwrap();
+        assert_row_lock_conflict(parent_deleter.execute("COMMIT"));
+        assert_eq!(
+            orphans(&db),
+            Vec::<i64>::new(),
+            "child of the kept parent: {child_of_kept_parent}"
+        );
+    }
 }
 
 #[test]
