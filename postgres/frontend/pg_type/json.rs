@@ -106,10 +106,6 @@ impl Type for Jsonb {
         true
     }
 
-    fn casts_to_numbers_and_booleans(&self) -> bool {
-        true
-    }
-
     fn order(&self) -> Order {
         Order::Unordered
     }

@@ -70,6 +70,30 @@ impl TypeCodec for MacAddress {
     }
 }
 
+pub(crate) fn macaddr_to_macaddr8(value: &Value) -> Result<Value> {
+    let Value::Blob(bytes) = value else {
+        return Err(crate::error::not_supported("macaddr storage"));
+    };
+    let [a, b, c, d, e, f] = &bytes[..] else {
+        return Err(crate::error::not_supported("macaddr length"));
+    };
+    Ok(Value::from_slice(&[*a, *b, *c, 0xff, 0xfe, *d, *e, *f])?)
+}
+
+pub(crate) fn macaddr8_to_macaddr(value: &Value) -> Result<Value> {
+    let Value::Blob(bytes) = value else {
+        return Err(crate::error::not_supported("macaddr8 storage"));
+    };
+    let [a, b, c, 0xff, 0xfe, d, e, f] = &bytes[..] else {
+        return Err(crate::error::sqlstate_error_with_hint(
+            SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
+            "macaddr8 data out of range to convert to macaddr",
+            "Only addresses that have FF and FE as values in the 4th and 5th bytes from the left, for example xx:xx:xx:ff:fe:xx:xx:xx, are eligible to be converted from macaddr8 to macaddr.",
+        ));
+    };
+    Ok(Value::from_slice(&[*a, *b, *c, *d, *e, *f])?)
+}
+
 fn macaddr_input(text: &str) -> Result<Value> {
     let Some(octets) = scan_macaddr(text.as_bytes()) else {
         return Err(invalid_syntax("macaddr", text));

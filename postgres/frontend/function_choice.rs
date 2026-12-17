@@ -157,7 +157,7 @@ pub(crate) fn choose_function(
         return Ok(choice);
     }
     if !procs_named(&name).is_empty() {
-        check_arguments_that_never_cast(&name, &args)?;
+        check_user_type_arguments(&name, &args)?;
     }
     // `numeric(numeric, int4)` gives a numeric.
     if name == "numeric" && args.len() == 2 {
@@ -411,34 +411,33 @@ fn choose_numeric_call(
     })
 }
 
-const ANY: i64 = 2276;
-const ANYELEMENT: i64 = 2283;
-const ANYNONARRAY: i64 = 2776;
-
-/// FIXME(pg-catalog): `PROCS` has the rows of some functions only, so a call of another function is left to the engine, and a call of one of these is checked here for the arguments whose type has no implicit cast. A lookup of every argument type in pg_proc, with the implicit casts of pg_cast, replaces this.
-/// Fails with 42883 when a function that `PROCS` has takes no argument of the
-/// registered type that an operand has. A type of category U, such as uuid,
-/// has no implicit cast to another type, so only a row of its own type, or of
-/// a polymorphic type, takes it.
-fn check_arguments_that_never_cast(name: &str, args: &[OperandType]) -> Result<()> {
-    let oids: Vec<Option<i64>> = args.iter().map(oid_without_casts).collect();
+/// Check registered user-category operands of legacy functions against
+/// pg_proc. Some types in this category, such as macaddr, have implicit casts.
+fn check_user_type_arguments(name: &str, args: &[OperandType]) -> Result<()> {
+    let oids: Vec<Option<i64>> = args.iter().map(user_category_oid).collect();
     if oids.iter().all(Option::is_none) {
         return Ok(());
     }
     let mut same_arity = procs_named(name)
         .iter()
         .copied()
-        .filter(|row| row.arg_types.len() == args.len())
+        .filter(|row| row.proargtypes.len() == args.len())
         .peekable();
     if same_arity.peek().is_none() {
         return Ok(());
     }
-    let takes_arguments = |row: &crate::procs::Proc| {
-        row.arg_types
+    let takes_arguments = |row: &turso_pg_catalog::PgProc| {
+        row.proargtypes
             .iter()
             .zip(&oids)
             .all(|(&expected, oid)| match oid {
-                Some(oid) => expected == *oid || matches!(expected, ANY | ANYELEMENT | ANYNONARRAY),
+                Some(oid) => crate::resolve::can_coerce_type(
+                    &crate::resolve::PgCatalog,
+                    &[*oid],
+                    &[i64::from(expected)],
+                    turso_pg_typing::Coercion::Implicit,
+                )
+                .unwrap_or(false),
                 None => true,
             })
     };
@@ -450,9 +449,7 @@ fn check_arguments_that_never_cast(name: &str, args: &[OperandType]) -> Result<(
     Err(undefined_function(name, &names))
 }
 
-/// The `oid` of the registered type of `arg` when the type has no implicit
-/// casts.
-fn oid_without_casts(arg: &OperandType) -> Option<i64> {
+fn user_category_oid(arg: &OperandType) -> Option<i64> {
     let OperandType::Registered(ty) = arg else {
         return None;
     };

@@ -66,7 +66,7 @@ pub(crate) use integer_operators::{register_integer_operator_functions, IntegerO
 pub(crate) use length::{
     bpchar_length_coercion, length_coercion_function, varchar_length_coercion,
 };
-pub(crate) use macaddr::mac_address_text;
+pub(crate) use macaddr::{mac_address_text, macaddr8_to_macaddr, macaddr_to_macaddr8};
 pub(crate) use name::name_input;
 pub(crate) use network::{inet_to_cidr, network_text};
 pub(crate) use network_functions::register_network_functions;

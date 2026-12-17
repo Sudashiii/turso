@@ -2,7 +2,7 @@
 
 use super::{
     cannot_cast, cast_rule, check_enum_cast, coerce_to_modifier, conversion_call_by_name,
-    default_type_mismatch, modifier_typmod, needs_conversion, type_in_message, CastRule, NamePlace,
+    default_type_mismatch, modifier_typmod, type_in_message, CastRule, NamePlace,
 };
 use crate::casts::{convert, resolve, CastType, Resolution};
 use crate::error::not_supported;
@@ -175,8 +175,7 @@ fn between_arrays(
     };
     let resolution =
         resolve(source_type, target_type, context).map_err(|_| no_cast(source, target, context))?;
-    let converts =
-        matches!(resolution, Resolution::Convert) && needs_conversion(source_type, target_type);
+    let converts = matches!(resolution, Resolution::Convert);
     let typmod = modifier_typmod(target_type, &target_element)?.map(|(_, typmod)| typmod);
     if !converts && typmod.is_none() {
         return Ok(None);
@@ -263,7 +262,7 @@ fn is_domain(ty: &TypeRef) -> bool {
 }
 
 /// The name of `array` that its output function is looked up by: a type of
-/// `CASTS` has one name, whatever the engine calls it.
+/// `pg_cast` has one name, whatever the engine calls it.
 fn output_array_name(array: &TypeRef) -> String {
     match cast_rule(&element_of(array, false), NamePlace::Value) {
         Ok(CastRule::Table(element)) => array_name_of(element, array.array_dimensions),

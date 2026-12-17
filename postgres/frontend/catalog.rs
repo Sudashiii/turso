@@ -889,10 +889,6 @@ impl Dialect for PostgresDialect {
         true
     }
 
-    fn text_input_types_refuse_other_kinds(&self) -> bool {
-        true
-    }
-
     fn json_contains_function(&self) -> Option<&'static str> {
         Some("jsonb_contains")
     }
@@ -3069,36 +3065,36 @@ impl SnapshotRows for PgProcTable {
     const ESTIMATED_ROWS: u32 = 100;
 
     fn load_rows(conn: &Connection) -> Vec<Vec<Value>> {
-        const INTERNAL_LANGUAGE: i64 = 12;
         let mut rows: Vec<Vec<Value>> = crate::procs::PROCS
             .iter()
             .map(|proc| {
+                let args: Vec<_> = proc.proargtypes.iter().copied().map(i64::from).collect();
                 vec![
-                    Value::from_i64(proc.oid),
-                    Value::build_text(proc.name),
-                    Value::from_i64(11),
-                    Value::from_i64(SUPERUSER_OID),
-                    Value::from_i64(INTERNAL_LANGUAGE),
-                    Value::from_f64(proc.cost),
-                    Value::from_f64(proc.rows),
-                    Value::from_i64(proc.variadic_type),
-                    Value::build_text(proc.kind),
-                    Value::from_i64(0),
-                    Value::from_i64(i64::from(proc.leakproof)),
-                    Value::from_i64(i64::from(proc.strict)),
-                    Value::from_i64(i64::from(proc.returns_set)),
-                    Value::build_text(proc.volatility),
-                    Value::build_text(proc.parallel),
-                    Value::from_i64(proc.arg_types.len() as i64),
-                    Value::from_i64(0),
-                    Value::from_i64(proc.result),
-                    crate::pg_type::oidvector_value(proc.arg_types),
+                    Value::from_i64(proc.oid.into()),
+                    Value::build_text(proc.proname),
+                    Value::from_i64(proc.pronamespace.into()),
+                    Value::from_i64(proc.proowner.into()),
+                    Value::from_i64(proc.prolang.into()),
+                    Value::from_f64(proc.procost.into()),
+                    Value::from_f64(proc.prorows.into()),
+                    Value::from_i64(proc.provariadic.into()),
+                    Value::build_text(proc.prokind.to_string()),
+                    Value::from_i64(i64::from(proc.prosecdef)),
+                    Value::from_i64(i64::from(proc.proleakproof)),
+                    Value::from_i64(i64::from(proc.proisstrict)),
+                    Value::from_i64(i64::from(proc.proretset)),
+                    Value::build_text(proc.provolatile.to_string()),
+                    Value::build_text(proc.proparallel.to_string()),
+                    Value::from_i64(proc.pronargs.into()),
+                    Value::from_i64(proc.pronargdefaults.into()),
+                    Value::from_i64(proc.prorettype.into()),
+                    crate::pg_type::oidvector_value(&args),
                     Value::Null,
                     Value::Null,
                     Value::Null,
                     Value::Null,
                     Value::Null,
-                    Value::build_text(proc.source),
+                    Value::build_text(proc.prosrc),
                     Value::Null,
                     Value::Null,
                     Value::Null,
@@ -4473,16 +4469,16 @@ impl SnapshotRows for PgCastTable {
     const ESTIMATED_ROWS: u32 = 50;
 
     fn load_rows(_conn: &Connection) -> Vec<Vec<Value>> {
-        crate::casts::cast_rows()
-            .enumerate()
-            .map(|(index, row)| {
+        turso_pg_catalog::PG_CAST
+            .iter()
+            .map(|row| {
                 vec![
-                    Value::from_i64(crate::casts::FIRST_CAST_OID + index as i64),
-                    Value::from_i64(row.source.oid()),
-                    Value::from_i64(row.target.oid()),
-                    Value::from_i64(row.function),
-                    Value::build_text(row.context),
-                    Value::build_text(row.method),
+                    Value::from_i64(row.oid.into()),
+                    Value::from_i64(row.castsource.into()),
+                    Value::from_i64(row.casttarget.into()),
+                    Value::from_i64(row.castfunc.into()),
+                    Value::build_text(row.castcontext.to_string()),
+                    Value::build_text(row.castmethod.to_string()),
                 ]
             })
             .collect()

@@ -13,7 +13,9 @@ pub use catalog::{
     get_element_type, CastMethod, CastRow, Catalog, ProcRow, TypeKind, TypeRow, ANYARRAYOID,
     ANYENUMOID, INVALID_OID,
 };
-pub use coerce::{can_coerce_type, is_preferred_type, type_category};
+pub use coerce::{
+    can_coerce_type, find_coercion_pathway, is_preferred_type, type_category, CoercionPathType,
+};
 pub use error::ResolveError;
 pub use function::CallResult;
 

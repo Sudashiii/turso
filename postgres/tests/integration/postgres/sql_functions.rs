@@ -213,7 +213,10 @@ fn what_tursopg_cannot_define_is_refused_as_not_supported() {
         assert_eq!(sqlstate_of(&conn, sql), "0A000", "{sql}");
     }
     assert_eq!(
-        query(&conn, "SELECT count(*) FROM pg_proc WHERE prolang = 14"),
+        query(
+            &conn,
+            "SELECT count(*) FROM pg_proc WHERE prolang = 14 AND pronamespace <> 11"
+        ),
         [[Value::from_i64(0)]]
     );
 

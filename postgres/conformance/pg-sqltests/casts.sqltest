@@ -272,3 +272,12 @@ expect {
     2
     t|08:00:2b:01:02:03|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|2026-01-02|192.0.2.1|{"a": 1}|{t,f}
 }
+
+test function-style-casts {
+    SELECT int8(12::int4), int2(4::int8), bool(1::int4), bytea(42::int2);
+    SELECT macaddr8('08:00:2b:00:11:01:02:03'), macaddr('08:00:2b:01:02:03');
+}
+expect {
+    12|4|t|\x002a
+    08:00:2b:00:11:01:02:03|08:00:2b:01:02:03
+}

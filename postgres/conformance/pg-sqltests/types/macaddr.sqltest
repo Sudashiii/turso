@@ -306,28 +306,18 @@ expect error {
     operator does not exist: macaddr = text
 }
 
-@compat-gap "cast:macaddr -> macaddr8"
 test cast-macaddr-to-macaddr8 {
     SELECT '08:00:2b:01:02:03'::macaddr::macaddr8;
 }
 expect {
     08:00:2b:ff:fe:01:02:03
 }
-@sqlstate 42846
-expect @tursopg error {
-    cannot cast type macaddr to macaddr8
-}
 
-@compat-gap "cast:macaddr8 -> macaddr"
 test cast-macaddr8-to-macaddr {
     SELECT '08:00:2b:ff:fe:01:02:03'::macaddr8::macaddr;
 }
 expect {
     08:00:2b:01:02:03
-}
-@sqlstate 42846
-expect @tursopg error {
-    cannot cast type macaddr8 to macaddr
 }
 
 @compat-gap "operator:~ macaddr"
@@ -354,17 +344,12 @@ expect @tursopg error {
     operator does not exist: macaddr & macaddr
 }
 
-@compat-gap "operator:macaddr = macaddr8"
 test macaddr-equals-macaddr8-is-not-unique {
     SELECT '08:00:2b:01:02:03'::macaddr = '08:00:2b:ff:fe:01:02:03'::macaddr8;
 }
 @sqlstate 42725
 expect error {
     operator is not unique: macaddr = macaddr8
-}
-@sqlstate 42883
-expect @tursopg error {
-    operator does not exist: macaddr = macaddr8
 }
 
 @compat-gap "function:trunc"
@@ -420,4 +405,32 @@ test macaddr-in-json-is-its-canonical-text {
 }
 expect {
     "08:00:2b:01:02:03"|"08:00:2b:01:02:03:04:05"
+}
+
+test macaddr8-cast-refuses-non-eui48 {
+    SELECT '08:00:2b:00:11:01:02:03'::macaddr8::macaddr;
+}
+@sqlstate 22003
+expect error {
+    macaddr8 data out of range to convert to macaddr
+}
+
+test macaddr-cast-functions {
+    SELECT macaddr8('08:00:2b:01:02:03'::macaddr), macaddr('08:00:2b:ff:fe:01:02:03'::macaddr8);
+}
+expect {
+    08:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03
+}
+
+test macaddr-casts-on-assignment {
+    CREATE TABLE addresses (a macaddr, b macaddr8);
+    INSERT INTO addresses VALUES ('08:00:2b:ff:fe:01:02:03'::macaddr8, '08:00:2b:01:02:03'::macaddr);
+    SELECT a, b, macaddr8(a) = b, macaddr(b) = a FROM addresses;
+    SELECT ARRAY[a]::macaddr8[], ARRAY[b]::macaddr[] FROM addresses;
+    SELECT macaddr8(NULL::macaddr) IS NULL, macaddr(NULL::macaddr8) IS NULL;
+}
+expect {
+    08:00:2b:01:02:03|08:00:2b:ff:fe:01:02:03|t|t
+    {08:00:2b:ff:fe:01:02:03}|{08:00:2b:01:02:03}
+    t|t
 }

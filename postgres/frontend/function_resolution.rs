@@ -4,7 +4,7 @@ use crate::catalog::{pg_type_name, pg_type_oid};
 use crate::error::{not_supported, sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::undefined_function;
 use crate::operators::{engine_type_oid, operand_type_name};
-use crate::procs::{is_resolved, proc_with_oid, UNIMPLEMENTED_SOURCES};
+use crate::procs::{is_resolved, UNIMPLEMENTED_SOURCES};
 use crate::resolve::{resolve_function, ArgCoercion, ArgType, PgCatalog, Resolution, ResolveError};
 use turso_core::ast;
 use turso_core::dialect::{ChosenFunction, FunctionChoice, OperandType};
@@ -50,9 +50,10 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
     if call.variadic.is_some() {
         return Err(not_supported(format!("{name}() with a variadic parameter")));
     }
-    let row = proc_with_oid(call.oid)
+    let row = turso_pg_catalog::PgProc::by_oid(call.oid as u32)
         .expect("PROCS has every row that pg_proc has of a resolved function");
-    if UNIMPLEMENTED_SOURCES.contains(&row.source) {
+    let implementation = crate::procs::implementation(row);
+    if UNIMPLEMENTED_SOURCES.contains(&implementation) {
         return Err(not_supported(format!(
             "{name}() with arguments of these types"
         )));
@@ -67,7 +68,7 @@ pub(crate) fn choose(name: &str, arguments: &[OperandType]) -> Result<Option<Fun
         });
     }
     Ok(Some(FunctionChoice::Chosen(ChosenFunction {
-        function: Some(row.source.to_string()),
+        function: Some(implementation.to_string()),
         cast_args,
         cast_result: None,
     })))

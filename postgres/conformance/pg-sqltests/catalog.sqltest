@@ -3636,3 +3636,23 @@ test column-of-a-user-array-name-with-brackets {
 }
 @sqlstate 42704
 expect error {}
+
+test cast-procedures-and-methods {
+    SELECT c.oid, c.castfunc, c.castcontext, c.castmethod, p.prosrc
+    FROM pg_cast c LEFT JOIN pg_proc p ON p.oid = c.castfunc
+    WHERE c.castsource = 23 AND c.casttarget IN (20, 21, 26)
+    ORDER BY c.oid;
+}
+expect {
+    10010|481|i|f|int48
+    10011|314|a|f|i4toi2
+    10039|0|i|b|
+}
+
+test cast-functions-have-procedures {
+    SELECT count(*) FROM pg_cast c LEFT JOIN pg_proc p ON p.oid = c.castfunc
+    WHERE c.castmethod = 'f' AND p.oid IS NULL;
+}
+expect {
+    0
+}

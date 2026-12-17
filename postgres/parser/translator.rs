@@ -5823,7 +5823,13 @@ impl PostgreSQLTranslator {
         if is_operator_function_of_time(&func_name) {
             return Err(ParseError::not_supported(format!("{func_name}()")));
         }
-        if let Some(result_type) = datetime_result_type(&func_name) {
+        let cast_type = if func_call.args.len() == 1 {
+            cast_function_type(&func_name)
+        } else {
+            None
+        };
+        if let Some(result_type) = datetime_result_type(&func_name).filter(|_| cast_type.is_none())
+        {
             // tursopg implements none of the functions that the table lists
             // for a date or an interval, and SQLite's date() would run in
             // place of `date`.
@@ -5962,47 +5968,31 @@ impl PostgreSQLTranslator {
             }
         }
 
-        // FIXME(pg-catalog): This hand-codes the pg_proc functions named after a type (float8, float4, int4, int2, int8, bool, text) as casts. Function resolution in pg_proc, which finds the cast functions of pg_cast, replaces this.
-        // PG type-cast functions: float8(x) → CAST(x AS REAL), int4(x) → CAST(x AS int4), etc.
-        let cast_type = match func_name.to_uppercase().as_str() {
-            "FLOAT8" => Some("float8"),
-            "FLOAT4" => Some("float4"),
-            "INT2" => Some("smallint"),
-            "INT4" => Some("int4"),
-            "INT8" => Some("bigint"),
-            "BOOL" => Some("BOOLEAN"),
-            "TEXT" => Some("TEXT"),
-            _ => None,
-        };
         if let Some(type_name) = cast_type {
-            if args.len() == 1 {
-                if distinctness.is_some()
-                    || filter_over.filter_clause.is_some()
-                    || filter_over.over_clause.is_some()
-                    || !func_call.agg_order.is_empty()
-                {
-                    // PostgreSQL refuses these clauses on a function that is
-                    // not an aggregate or window function.
-                    return Err(ParseError::sqlstate(
-                        SQLSTATE_WRONG_OBJECT_TYPE,
-                        format!(
-                            "DISTINCT, ORDER BY, FILTER or OVER on {func_name}() is not supported"
-                        ),
-                    ));
-                }
-                let mut operand = args.into_iter().next().unwrap();
-                if func_name.eq_ignore_ascii_case("int8") {
-                    operand = Box::new(int8_cast_operand(&func_call.args[0], *operand));
-                }
-                return Ok(ast::Expr::Cast {
-                    expr: operand,
-                    type_name: Some(ast::Type {
-                        name: type_name.to_string(),
-                        size: None,
-                        array_dimensions: 0,
-                    }),
-                });
+            if distinctness.is_some()
+                || filter_over.filter_clause.is_some()
+                || filter_over.over_clause.is_some()
+                || !func_call.agg_order.is_empty()
+            {
+                // PostgreSQL refuses these clauses on a function that is
+                // not an aggregate or window function.
+                return Err(ParseError::sqlstate(
+                    SQLSTATE_WRONG_OBJECT_TYPE,
+                    format!("DISTINCT, ORDER BY, FILTER or OVER on {func_name}() is not supported"),
+                ));
             }
+            let mut operand = args.into_iter().next().unwrap();
+            if func_name.eq_ignore_ascii_case("int8") {
+                operand = Box::new(int8_cast_operand(&func_call.args[0], *operand));
+            }
+            return Ok(ast::Expr::Cast {
+                expr: operand,
+                type_name: Some(ast::Type {
+                    name: type_name,
+                    size: None,
+                    array_dimensions: 0,
+                }),
+            });
         }
 
         let translated_order = self.translate_order_by(&func_call.agg_order)?;
@@ -8788,9 +8778,27 @@ fn is_serial_type(pg_type: &str) -> bool {
     )
 }
 
+/// A one-argument conversion named for its result type uses the same
+/// cast planner as CAST. A function that takes a modifier is not a unary cast.
+fn cast_function_type(name: &str) -> Option<String> {
+    use turso_pg_catalog::{PgProc, PgType, PG_CAST, PG_CATALOG_NAMESPACE};
+    let ty = PgType::by_name(PG_CATALOG_NAMESPACE, name)?;
+    let unary = PG_CAST.iter().any(|cast| {
+        cast.casttarget == ty.oid
+            && cast.castmethod == 'f'
+            && PgProc::by_oid(cast.castfunc).is_some_and(|proc| {
+                proc.proname == name && proc.pronargs == 1 && proc.prorettype == ty.oid
+            })
+    });
+    if !unary {
+        return None;
+    }
+    Some(map_pg_type(ty.typname, &[])?.type_name)
+}
+
 /// Translate the catalog type into the declaration core stores. A user
 /// type already carries its schema key from the connection's resolver.
-pub fn map_pg_type(pg_type: &str, params: &[i64]) -> Option<PgTypeMapping> {
+fn map_pg_type(pg_type: &str, params: &[i64]) -> Option<PgTypeMapping> {
     let base = pg_type.trim_end_matches("[]");
     let mut dimensions = u32::try_from((pg_type.len() - base.len()) / 2).ok()?;
     if crate::names::is_mangled_name(base) {
@@ -9877,18 +9885,29 @@ fn operator_is_immutable(name: &str, left: ExprType, right: ExprType) -> bool {
     }
 }
 
-/// FIXME(pg-catalog): This hand-codes the volatility of casts among date and time types, which is provolatile of the pg_cast function, and of casts between text and date and time types, which have no pg_cast entry and run the typinput or typoutput function of pg_type: all of them are stable except time_out and timetz_out. A lookup in pg_cast, pg_type and pg_proc replaces this.
-/// Whether a cast from `source` to `target` is immutable.
+/// Generated expressions require immutable conversions, including both
+/// procedures of a cast that goes through text.
 fn cast_is_immutable(source: ExprType, target: ExprType) -> bool {
-    use ExprType::*;
-    match (source, target) {
-        (Literal, _) => true,
-        (Text, t) if t.is_datetime() => false,
-        (Date | Timestamp | TimestampTz | Interval, Text) => false,
-        (Date | Timestamp, TimestampTz) | (Time, TimeTz) => false,
-        (TimestampTz, Date | Time | TimeTz | Timestamp) => false,
-        _ => true,
+    use turso_pg_catalog::{PgProc, PG_CAST};
+    let (Some(source), Some(target)) = (source.catalog_type(), target.catalog_type()) else {
+        return true;
+    };
+    let immutable = |oid| PgProc::by_oid(oid).is_some_and(|proc| proc.provolatile == 'i');
+    if source.oid == target.oid {
+        return true;
     }
+    if let Some(cast) = PG_CAST
+        .iter()
+        .find(|row| row.castsource == source.oid && row.casttarget == target.oid)
+    {
+        match cast.castmethod {
+            'f' => return immutable(cast.castfunc),
+            'b' => return true,
+            'i' => {}
+            _ => unreachable!("unknown pg_cast method"),
+        }
+    }
+    immutable(source.typoutput) && immutable(target.typinput)
 }
 
 /// FIXME(pg-catalog): This is a small typed expression tree that knows only text and date and time types, built by hand for the volatility check. The typed expression tree of the binder replaces it.
@@ -9999,6 +10018,20 @@ impl ExprType {
             "interval" => Self::Interval,
             _ => Self::Other,
         })
+    }
+
+    fn catalog_type(self) -> Option<&'static turso_pg_catalog::PgType> {
+        let name = match self {
+            Self::Literal | Self::Other => return None,
+            Self::Text => "text",
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::TimeTz => "timetz",
+            Self::Timestamp => "timestamp",
+            Self::TimestampTz => "timestamptz",
+            Self::Interval => "interval",
+        };
+        crate::builtin_type(name)
     }
 
     fn is_datetime(self) -> bool {

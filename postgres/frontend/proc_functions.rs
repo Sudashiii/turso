@@ -7,13 +7,14 @@
 //! reach the implementation here.
 
 use crate::functions::StoredNumeric;
-use crate::procs::{Proc, PROCS};
+use crate::procs::PROCS;
 use std::fmt;
 use std::marker::PhantomData;
 use turso_core::dialect::ScalarFuncContext;
 use turso_core::native_ext::{FunctionArity, ScalarCall, ScalarFunction, ScalarReturn};
 use turso_core::types::{IOResultOr, ValueBlob};
 use turso_core::{ExternalFunc, IOResult, Numeric, OpenOptions, Register, Result, Value};
+use turso_pg_catalog::PgProc;
 
 use crate::operators::{BOOL, BYTEA, FLOAT8, INT4, NUMERIC, TEXT};
 
@@ -134,15 +135,15 @@ impl<O: Output> ScalarCall for ProcCall<O> {
     }
 }
 
-fn proc_call<O: Output>(row: &Proc, function: ProcFunction) -> ExternalFunc {
+fn proc_call<O: Output>(row: &PgProc, function: ProcFunction) -> ExternalFunc {
     ExternalFunc::new_native_scalar(
-        row.source.to_string(),
-        FunctionArity::Exact(row.arg_types.len()),
-        row.volatility == "i",
+        row.prosrc.to_string(),
+        FunctionArity::Exact(row.proargtypes.len()),
+        row.provolatile == 'i',
         ProcCall::<O> {
-            name: row.source,
+            name: row.prosrc,
             function,
-            strict: row.strict,
+            strict: row.proisstrict,
             output: PhantomData,
         },
     )
@@ -152,11 +153,11 @@ fn proc_call<O: Output>(row: &Proc, function: ProcFunction) -> ExternalFunc {
 /// Registers each function of `pg_proc` whose `prosrc` is implemented here,
 /// under its `prosrc`.
 pub(crate) fn register_proc_functions(mut options: OpenOptions) -> OpenOptions {
-    for row in PROCS.iter().filter(|row| row.kind == "f") {
-        let Some(function) = proc_function(row.source) else {
+    for row in PROCS.iter().filter(|row| row.prokind == 'f') {
+        let Some(function) = proc_function(row.prosrc) else {
             continue;
         };
-        let registered = match row.result {
+        let registered = match i64::from(row.prorettype) {
             BOOL => proc_call::<bool>(row, function),
             INT4 => proc_call::<i64>(row, function),
             FLOAT8 => proc_call::<f64>(row, function),
@@ -165,7 +166,7 @@ pub(crate) fn register_proc_functions(mut options: OpenOptions) -> OpenOptions {
             NUMERIC => proc_call::<StoredNumeric>(row, function),
             other => unreachable!(
                 "{} returns the type with the oid {other}, which no built-in function returns yet",
-                row.source
+                row.prosrc
             ),
         };
         options = options.extension_function(registered);
@@ -178,16 +179,17 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn rows_with_a_function() -> impl Iterator<Item = &'static Proc> {
+    fn rows_with_a_function() -> impl Iterator<Item = &'static PgProc> {
         PROCS
             .iter()
-            .filter(|row| row.kind == "f" && proc_function(row.source).is_some())
+            .copied()
+            .filter(|row| row.prokind == 'f' && proc_function(row.prosrc).is_some())
     }
 
     #[test]
     fn a_function_of_the_table_has_a_strict_row() {
         for row in rows_with_a_function() {
-            assert!(row.strict, "{} is not strict", row.source);
+            assert!(row.proisstrict, "{} is not strict", row.prosrc);
         }
     }
 
@@ -195,12 +197,17 @@ mod tests {
     fn rows_that_share_a_prosrc_agree() {
         let mut first = HashMap::new();
         for row in rows_with_a_function() {
-            let shape = (row.arg_types.len(), row.result, row.strict, row.volatility);
+            let shape = (
+                row.proargtypes.len(),
+                row.prorettype,
+                row.proisstrict,
+                row.provolatile,
+            );
             assert_eq!(
-                *first.entry(row.source).or_insert(shape),
+                *first.entry(row.prosrc).or_insert(shape),
                 shape,
                 "the rows of {} differ",
-                row.source
+                row.prosrc
             );
         }
     }

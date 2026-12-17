@@ -20,7 +20,7 @@ use turso_pg_parser::sqlstate::{
     SQLSTATE_CANNOT_COERCE, SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_FEATURE_NOT_SUPPORTED,
 };
 
-/// Decides a CAST of `operand` to `target` as PostgreSQL does when `CASTS`
+/// Decides a CAST of `operand` to `target` as PostgreSQL does when `pg_cast`
 /// covers both types, and fails when PostgreSQL has no such cast.
 pub(crate) fn apply_cast(
     operand: &ast::Expr,
@@ -49,10 +49,8 @@ pub(crate) fn apply_cast(
         ));
     }
     let operand = match resolution {
-        Resolution::Convert if needs_conversion(cast.source, cast.target) => {
-            conversion_call(operand, cast.source, cast.target)
-        }
-        _ => operand.clone(),
+        Resolution::Convert => conversion_call(operand, cast.source, cast.target),
+        Resolution::Unchanged => operand.clone(),
     };
     Ok(CastDecision::Applied(coerce_to_modifier(
         operand,
@@ -84,11 +82,11 @@ fn coerce_to_modifier(
     };
     let number = |value: i64| ast::Expr::Literal(ast::Literal::Numeric(value.to_string()));
     let mut args = vec![operand, number(typmod)];
-    if function.arg_types.len() == 3 {
+    if function.proargtypes.len() == 3 {
         args.push(number(i64::from(context == CastContext::Explicit)));
     }
     Ok(ast::Expr::FunctionCall {
-        name: ast::Name::exact(function.name.to_string()),
+        name: ast::Name::exact(function.proname.to_string()),
         distinctness: None,
         args: args.into_iter().map(Box::new).collect(),
         order_by: vec![],
@@ -106,7 +104,7 @@ fn coerce_to_modifier(
 fn modifier_typmod(
     ty: CastType,
     target: &TypeRef,
-) -> Result<Option<(&'static crate::procs::Proc, i64)>> {
+) -> Result<Option<(&'static turso_pg_catalog::PgProc, i64)>> {
     let Some(function) = modifier_coercion_function(ty) else {
         return Ok(None);
     };
@@ -342,7 +340,7 @@ fn check_condition_constant(construct: &str, quoted: &str) -> Result<()> {
     ))
 }
 
-/// A cast between two types of `CASTS`, in the context it is resolved in.
+/// A cast between two types of `pg_cast`, in the context it is resolved in.
 struct TableCast {
     source: CastType,
     target: CastType,
@@ -534,31 +532,21 @@ fn type_arg(arg: &Register) -> Option<CastType> {
     }
 }
 
-/// Whether the engine's own store of the value as the target type gives the
-/// right value, which makes the conversion function unnecessary: the type
-/// checks and encodes a value that is text.
-fn needs_conversion(source: CastType, target: CastType) -> bool {
-    !matches!(
-        (source, target),
-        (Timestamp | TimestampTz, Timestamp | TimestampTz)
-    )
-}
-
 /// Who decides a cast from or to a type.
 enum CastRule {
-    /// `CASTS` decides, and a pair of types it does not list has no cast.
+    /// `pg_cast` decides, and a pair of types it does not list has no cast.
     Table(CastType),
     /// The rules of the engine decide, as before there was a cast table.
     Engine,
 }
 
 /// Who decides a cast from or to `ty`. Every type is in one of four groups:
-/// a type of `CASTS`, a type whose casts core decides, a type that is not
+/// a type of `pg_cast`, a type whose casts core decides, a type that is not
 /// built in, or a built-in type that tursopg cannot cast, which fails with
 /// 0A000. `place` says where the name of a type that is not registered is
 /// written.
 fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
-    // FIXME(pg-catalog): pg_cast has no row for an array: PostgreSQL casts an array through the cast of its elements, or through `array_out` and `array_in` for a string type, which `arrays::plan` does for the types of `CASTS`. An array of an enum, a domain or another type the engine decides is cast by the engine, and so is a string read as an array. Array types registered in pg_type, with typelem, let this find the element cast.
+    // FIXME(pg-catalog): pg_cast has no row for an array: PostgreSQL casts an array through the cast of its elements, or through `array_out` and `array_in` for a string type, which `arrays::plan` does for the types of `pg_cast`. An array of an enum, a domain or another type the engine decides is cast by the engine, and so is a string read as an array. Array types registered in pg_type, with typelem, let this find the element cast.
     if ty.array_dimensions > 0 {
         return Ok(CastRule::Engine);
     }

@@ -1,7 +1,7 @@
 //! The operators of PostgreSQL's `pg_operator` that the frontend has, and
 //! the refusal of an operator that has no row for the types of its operands.
 
-use crate::casts::{converts_to_text, resolve, wraps_negative_integers, CastType};
+use crate::casts::{converts_to_text, wraps_negative_integers, CastType};
 use crate::catalog::{pg_type_category, pg_type_name, pg_type_oid};
 use crate::error::{sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::{built_in_input_error, format_type, undefined_operator_of};
@@ -11,8 +11,8 @@ use crate::pg_type::{
 };
 use turso_core::ast;
 use turso_core::dialect::{
-    CastContext, ChosenFunction, ChosenOperator, EngineType, FunctionChoice, OperandType,
-    OperatorChoice, OperatorFunction,
+    ChosenFunction, ChosenOperator, EngineType, FunctionChoice, OperandType, OperatorChoice,
+    OperatorFunction,
 };
 use turso_core::types::Type as _;
 use turso_core::{LimboError, Result};
@@ -634,6 +634,10 @@ fn mac_address_operator_choice(
         .flatten()
         .any(|other| other.oid != ty.oid)
     {
+        let given = [left, right].map(|operand| operand.as_ref().map(|ty| ty.oid));
+        if let Err(error) = select_candidate(op, given, guesses(types)) {
+            return Some(Err(error));
+        }
         let names: Vec<String> = [left, right]
             .into_iter()
             .map(|operand| match operand {
@@ -1300,7 +1304,9 @@ pub(crate) fn choose_list_operator(
         .iter()
         .map(|operand| casts_to_float(operand.as_ref(), common))
         .collect();
-    let mut left_to_the_engine = literals.is_empty() && !casts_to_float.contains(&true);
+    let mut left_to_the_engine = literals.is_empty()
+        && !casts_to_float.contains(&true)
+        && !types.iter().any(|ty| casts_wrapping(ty.as_ref(), common));
     for literal in literals.iter().filter(|_| is_number) {
         if is_oid_alias(common) {
             continue;
@@ -1527,31 +1533,11 @@ pub(crate) fn common_float_type(operands: &[OperandType]) -> Option<&'static str
 }
 
 fn casts_implicitly(from: i64, to: i64) -> bool {
-    IMPLICIT_CASTS.contains(&(from, to))
+    use crate::resolve::{Catalog, PgCatalog};
+    PgCatalog
+        .pg_cast(from, to)
+        .is_some_and(|row| row.context == turso_pg_typing::Coercion::Implicit)
 }
-
-/// FIXME(pg-catalog): This hand-codes the rows of pg_cast with castcontext 'i' between the types of `CHECKED_TYPES`. A lookup in pg_cast replaces it, and `fits`, which takes the implicit casts to be every cast within a typcategory, uses the same lookup.
-const IMPLICIT_CASTS: [(i64, i64); 19] = [
-    (TIME, INTERVAL),
-    (DATE, TIMESTAMP),
-    (DATE, TIMESTAMPTZ),
-    (TIMESTAMP, TIMESTAMPTZ),
-    (FLOAT4, FLOAT8),
-    (INT2, INT4),
-    (INT2, INT8),
-    (INT2, FLOAT4),
-    (INT2, FLOAT8),
-    (INT2, NUMERIC),
-    (INT4, INT8),
-    (INT4, FLOAT4),
-    (INT4, FLOAT8),
-    (INT4, NUMERIC),
-    (INT8, FLOAT4),
-    (INT8, FLOAT8),
-    (INT8, NUMERIC),
-    (NUMERIC, FLOAT4),
-    (NUMERIC, FLOAT8),
-];
 
 /// The operand types whose operators are decided by core's operator signatures
 /// for the arithmetic and bit operators, and the prefix `-` and `~`. Core has
@@ -1817,7 +1803,6 @@ static CHECKED_TYPES: std::sync::LazyLock<std::collections::HashSet<i64>> =
         types
     });
 
-/// FIXME(pg-catalog): This hand-codes the implicit casts of pg_cast, which is not filled yet: a type is taken to cast implicitly to every type of its typcategory. A lookup in a pg_cast table replaces this.
 /// FIXME(pg-catalog): The engine gives the type text to a uuid, json or jsonb value that a function returns. So an operand that the engine typed text is taken to be of any string, network or user-defined type, and only its comparisons are decided: those types have other operators in pg_operator that are not rows here. A registered text is exact. A type for each value, from pg_type, replaces this.
 /// Whether an operand of type `operand` may be given to an operator that
 /// takes `expected`. `None` is an operand that fits any type.
@@ -1828,23 +1813,12 @@ fn fits(operand: Option<i64>, expected: i64, text_is_a_guess: bool) -> bool {
     if is_polymorphic(expected) {
         return polymorphic_takes(expected, operand);
     }
-    let expected_oid = expected;
-    let expected = pg_type_category(expected);
     match operand {
         None => true,
-        Some(operand) if pg_type_category(operand) == Some('D') && expected == Some('D') => {
-            operand == expected_oid || implicitly_casts(operand, expected_oid)
+        Some(TEXT) if text_is_a_guess => {
+            matches!(pg_type_category(expected), Some('S' | 'I' | 'U'))
         }
-        Some(operand) if casts_implicitly(operand, expected_oid) => true,
-        // PostgreSQL has no comparison of json, and no implicit cast from
-        // json, so a json operand takes no row.
-        Some(JSON) => false,
-        Some(TEXT) if text_is_a_guess => matches!(expected, Some('S' | 'I' | 'U')),
-        // The types of category U have no implicit casts between them.
-        Some(CHAR) => implicitly_casts(CHAR, expected_oid),
-        Some(operand) if expected_oid == CHAR => operand == CHAR,
-        Some(operand) if expected == Some('U') => operand == expected_oid,
-        Some(operand) => pg_type_category(operand) == expected,
+        Some(operand) => implicitly_casts(operand, expected),
     }
 }
 
@@ -1994,18 +1968,10 @@ fn cast_type_of(oid: i64) -> Option<CastType> {
     CastType::from_name(pg_type_name(oid)?)
 }
 
-/// Whether a value of the type `from` converts to the type `to` with an
-/// implicit cast: the rows of `pg_cast` of `casts.rs` for the types that have
-/// them, and `IMPLICIT_CASTS` for the others.
 fn implicitly_casts(from: i64, to: i64) -> bool {
     from == to
         || (is_polymorphic(to) && polymorphic_takes(to, Some(from)))
         || casts_implicitly(from, to)
-        || matches!(
-            (cast_type_of(from), cast_type_of(to)),
-            (Some(source), Some(target))
-                if resolve(source, target, CastContext::Implicit).is_ok()
-        )
 }
 
 const COMPARISONS: [&str; 6] = ["=", "<>", "<", "<=", ">", ">="];
@@ -2942,10 +2908,9 @@ mod tests {
             "=",
             &[registered("macaddr"), engine(EngineType::Text)]
         ));
-        assert!(refused(
-            "=",
-            &[registered("macaddr"), registered("macaddr8")]
-        ));
+        let error = choose_operator("=", &[registered("macaddr"), registered("macaddr8")])
+            .expect_err("both types cast implicitly to the other");
+        assert!(error.to_string().contains("operator is not unique"));
         assert!(refused("+", &[registered("macaddr"), literal()]));
         assert!(refused(
             "&",

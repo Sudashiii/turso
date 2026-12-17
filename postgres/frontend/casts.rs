@@ -1,9 +1,7 @@
 //! Which casts PostgreSQL has between its types, and how they convert a value.
 //!
-//! `CASTS` lists the casts of `pg_cast`. A cast to text goes through the
-//! output function of the source type, and a cast from text through the input
-//! function of the target type, as in PostgreSQL. Any other pair of types is
-//! refused with SQLSTATE 42846.
+//! The resolver chooses a coercion path from pg_cast. A function cast
+//! names a pg_proc row. A cast through text uses the type input or output.
 //!
 //! Nothing here reads a statement: `resolve` and `convert` take the types as
 //! `CastType`. cast_planning.rs finds the `CastType` of an expression.
@@ -21,6 +19,7 @@ use crate::pg_type::{
     timestamp_out_of_range, timestamp_text, timestamp_to_date, timestamp_to_time, timestamptz_text,
     vector_text, Interval,
 };
+use crate::resolve::{find_coercion_pathway, CastMethod, Catalog, CoercionPathType, PgCatalog};
 use crate::text::encode_bytea;
 use std::sync::Arc;
 use turso_core::dialect::CastContext;
@@ -28,10 +27,12 @@ use turso_core::{
     numeric_function, stored_numeric_from_text, stored_numeric_text, Connection, LimboError,
     Numeric, NumericFunction, Result, Value,
 };
+use turso_pg_catalog::PgProc;
 use turso_pg_parser::sqlstate::{
     SQLSTATE_CANNOT_COERCE, SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_FEATURE_NOT_SUPPORTED,
     SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
 };
+use turso_pg_typing::Coercion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
@@ -77,13 +78,13 @@ impl CastType {
         typmod: i64,
         is_explicit: bool,
     ) -> Result<Value> {
-        match self {
-            Self::Varchar => crate::pg_type::varchar_length_coercion(value, typmod, is_explicit),
-            Self::BpChar => crate::pg_type::bpchar_length_coercion(value, typmod, is_explicit),
-            Self::Numeric => crate::pg_type::numeric_modifier_coercion(value, typmod),
-            other => Err(crate::error::not_supported(format!(
+        match modifier_coercion_function(self).map(|proc| proc.prosrc) {
+            Some("varchar") => crate::pg_type::varchar_length_coercion(value, typmod, is_explicit),
+            Some("bpchar") => crate::pg_type::bpchar_length_coercion(value, typmod, is_explicit),
+            Some("numeric") => crate::pg_type::numeric_modifier_coercion(value, typmod),
+            _ => Err(crate::error::not_supported(format!(
                 "a type modifier on an array of {}",
-                other.name()
+                self.name()
             ))),
         }
     }
@@ -91,7 +92,7 @@ impl CastType {
     /// Whether the type is one of the string types, which a value of any type
     /// casts to through its text.
     pub(crate) fn is_string(self) -> bool {
-        matches!(self, Self::Text | Self::Varchar | Self::BpChar | Self::Name)
+        crate::catalog::pg_type_category(self.oid()) == Some('S')
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -143,210 +144,24 @@ impl CastType {
     }
 }
 
-struct Cast {
-    source: CastType,
-    target: CastType,
-    context: CastContext,
-    /// The `oid` of the pg_proc row of the conversion function, 0 when pg_proc
-    /// does not have the function.
-    function: i64,
-}
-
-const fn cast(source: CastType, target: CastType, context: CastContext) -> Cast {
-    cast_by(source, target, context, 0)
-}
-
-const fn cast_by(source: CastType, target: CastType, context: CastContext, function: i64) -> Cast {
-    Cast {
-        source,
-        target,
-        context,
-        function,
-    }
-}
-
-use CastContext::{Assignment as A, Explicit as E, Implicit as I};
 use CastType::*;
 
-const CASTS: &[Cast] = &[
-    cast_by(BpChar, BpChar, I, 668),
-    cast_by(Varchar, Varchar, I, 669),
-    cast_by(Numeric, Numeric, I, 1703),
-    cast_by(Name, Text, I, 406),
-    cast(Text, Name, I),
-    cast(Name, BpChar, A),
-    cast(Name, Varchar, A),
-    cast(BpChar, Name, I),
-    cast(Varchar, Name, I),
-    cast(Text, BpChar, I),
-    cast(Text, Varchar, I),
-    cast_by(BpChar, Text, I, 401),
-    cast(BpChar, Varchar, I),
-    cast(Varchar, Text, I),
-    cast(Varchar, BpChar, I),
-    cast_by(Char, Text, I, 946),
-    cast_by(Char, Varchar, A, 946),
-    cast_by(Char, BpChar, A, 860),
-    cast_by(Text, Char, A, 944),
-    cast_by(Varchar, Char, A, 944),
-    cast_by(BpChar, Char, A, 944),
-    cast_by(Char, Int4, E, 77),
-    cast_by(Int4, Char, E, 78),
-    cast(Varchar, RegClass, I),
-    cast(Int2, Int4, I),
-    cast(Int2, Int8, I),
-    cast(Int4, Int8, I),
-    cast(Int4, Int2, A),
-    cast(Int8, Int2, A),
-    cast(Int8, Int4, A),
-    cast(Int2, Float4, I),
-    cast(Int4, Float4, I),
-    cast(Int8, Float4, I),
-    cast(Int2, Float8, I),
-    cast(Int4, Float8, I),
-    cast(Int8, Float8, I),
-    cast(Int2, Numeric, I),
-    cast(Int4, Numeric, I),
-    cast(Int8, Numeric, I),
-    cast(Int2, Oid, I),
-    cast(Int4, Oid, I),
-    cast(Int8, Oid, I),
-    cast(Oid, Int4, A),
-    cast(Oid, Int8, A),
-    cast(Int2, RegClass, I),
-    cast(Int4, RegClass, I),
-    cast(Int8, RegClass, I),
-    cast(Oid, RegClass, I),
-    cast(RegClass, Oid, I),
-    cast(RegClass, Int4, A),
-    cast(RegClass, Int8, A),
-    cast(Text, RegClass, I),
-    cast(Int2, RegProc, I),
-    cast(Int4, RegProc, I),
-    cast(Int8, RegProc, I),
-    cast(Oid, RegProc, I),
-    cast(RegProc, Oid, I),
-    cast(RegProc, Int4, A),
-    cast(RegProc, Int8, A),
-    cast(Int2, RegType, I),
-    cast(Int4, RegType, I),
-    cast(Int8, RegType, I),
-    cast(Oid, RegType, I),
-    cast(RegType, Oid, I),
-    cast(RegType, Int4, A),
-    cast(RegType, Int8, A),
-    cast_by(Int2, Bytea, E, 6367),
-    cast_by(Int4, Bytea, E, 6368),
-    cast_by(Int8, Bytea, E, 6369),
-    cast_by(Bytea, Int2, E, 6370),
-    cast_by(Bytea, Int4, E, 6371),
-    cast_by(Bytea, Int8, E, 6372),
-    cast(Int4, Bool, E),
-    cast(Bool, Int4, E),
-    cast(Bool, Text, A),
-    cast(Float4, Float8, I),
-    cast(Float8, Float4, A),
-    cast(Float4, Int2, A),
-    cast(Float4, Int4, A),
-    cast(Float4, Int8, A),
-    cast(Float8, Int2, A),
-    cast(Float8, Int4, A),
-    cast(Float8, Int8, A),
-    cast(Float4, Numeric, A),
-    cast(Float8, Numeric, A),
-    cast(Numeric, Int2, A),
-    cast(Numeric, Int4, A),
-    cast(Numeric, Int8, A),
-    cast(Numeric, Float4, I),
-    cast(Numeric, Float8, I),
-    cast(Date, Timestamp, I),
-    cast(Date, TimestampTz, I),
-    cast(Timestamp, Date, A),
-    cast(TimestampTz, Date, A),
-    cast(Timestamp, TimestampTz, I),
-    cast(TimestampTz, Timestamp, A),
-    cast(Timestamp, Time, A),
-    cast(Time, Interval, I),
-    cast(Interval, Time, A),
-    cast(TimestampTz, Time, A),
-    cast(Json, Jsonb, A),
-    cast(Jsonb, Json, A),
-    cast(Jsonb, Bool, E),
-    cast(Jsonb, Int2, E),
-    cast(Jsonb, Int4, E),
-    cast(Jsonb, Int8, E),
-    cast(Jsonb, Float4, E),
-    cast(Jsonb, Float8, E),
-    cast(Jsonb, Numeric, E),
-    cast(Cidr, Inet, I),
-    cast_by(Inet, Cidr, A, 1715),
-];
-
-/// The row of `pg_proc` of the function that the row of `pg_cast` from `ty` to
-/// `ty` names, such as `varchar(varchar, int4, bool)` for varchar: the function
-/// that casts a value to the type with a type modifier. `None` for a type
-/// without such a row, or whose function pg_proc does not have.
-pub(crate) fn modifier_coercion_function(ty: CastType) -> Option<&'static crate::procs::Proc> {
-    let row = CASTS
-        .iter()
-        .find(|cast| cast.source == ty && cast.target == ty && cast.function != 0)?;
-    crate::procs::proc_with_oid(row.function)
+pub(crate) fn modifier_coercion_function(ty: CastType) -> Option<&'static PgProc> {
+    cast_function(ty, ty).filter(|proc| matches!(proc.pronargs, 2 | 3))
 }
 
-/// Whether the implicit cast of a value of the type `oid` to text has a
-/// conversion function in `pg_cast`, so that the text is not the value that the
-/// engine holds: a bpchar loses the spaces that pad it, and a `"char"`, which
-/// the engine holds as a number, is written as its character.
+fn cast_function(source: CastType, target: CastType) -> Option<&'static PgProc> {
+    let CastMethod::Function(oid) = PgCatalog.pg_cast(source.oid(), target.oid())?.method else {
+        return None;
+    };
+    Some(PgProc::by_oid(oid as u32).expect("pg_cast.castfunc references pg_proc"))
+}
+
+/// An implicit function cast can change the stored representation, for
+/// example when bpchar loses its padding.
 pub(crate) fn converts_to_text(oid: i64) -> bool {
-    crate::catalog::pg_type_name(oid)
-        .and_then(CastType::from_name)
-        .is_some_and(|source| {
-            CASTS.iter().any(|cast| {
-                cast.source == source
-                    && cast.target == Text
-                    && cast.context == CastContext::Implicit
-                    && cast.function != 0
-            })
-        })
-}
-
-/// The `oid` of the first row of `pg_cast`.
-pub(crate) const FIRST_CAST_OID: i64 = 10_000;
-
-/// A row of `pg_cast`.
-pub(crate) struct CastRow {
-    pub(crate) source: CastType,
-    pub(crate) target: CastType,
-    pub(crate) function: i64,
-    pub(crate) context: &'static str,
-    pub(crate) method: &'static str,
-}
-
-/// The rows of `pg_cast`. A cast between json and jsonb goes through the
-/// output and input functions of the types, as in PostgreSQL, a cast of cidr to
-/// inet as binary coercible, and every other cast in `CASTS` through a
-/// conversion function.
-pub(crate) fn cast_rows() -> impl Iterator<Item = CastRow> {
-    CASTS.iter().map(|cast| {
-        let context = match cast.context {
-            CastContext::Implicit => "i",
-            CastContext::Assignment => "a",
-            CastContext::Explicit => "e",
-        };
-        let method = match (cast.source, cast.target) {
-            (Json, Jsonb) | (Jsonb, Json) => "i",
-            (Cidr, Inet) => "b",
-            (Varchar, Varchar) | (BpChar, BpChar) | (Numeric, Numeric) => "f",
-            (Text | Varchar, Text | Varchar | BpChar) => "b",
-            _ => "f",
-        };
-        CastRow {
-            source: cast.source,
-            target: cast.target,
-            function: cast.function,
-            context,
-            method,
-        }
+    PgCatalog.pg_cast(oid, Text.oid()).is_some_and(|row| {
+        row.context == Coercion::Implicit && matches!(row.method, CastMethod::Function(_))
     })
 }
 
@@ -374,13 +189,38 @@ pub(crate) fn resolve(
     if source == target {
         return Ok(Resolution::Unchanged);
     }
-    let listed = CASTS
-        .iter()
-        .any(|cast| cast.source == source && cast.target == target && cast.context <= context);
-    let through_text = (target.is_string() && context >= CastContext::Assignment)
-        || (source.is_string() && context == CastContext::Explicit);
-    if listed || through_text {
-        return Ok(Resolution::Convert);
+    let coercion = match context {
+        CastContext::Implicit => Coercion::Implicit,
+        CastContext::Assignment => Coercion::Assignment,
+        CastContext::Explicit => Coercion::Explicit,
+    };
+    match find_coercion_pathway(&PgCatalog, target.oid(), source.oid(), coercion) {
+        Ok(CoercionPathType::None) => {}
+        Ok(CoercionPathType::Array) | Err(_) => {
+            return Err(crate::error::not_supported(format!(
+                "cast from {} to {}",
+                source.name(),
+                target.name()
+            )))
+        }
+        // PostgreSQL relabels signed integers and OIDs in place. Turso
+        // stores both as i64 and must preserve the low 32 bits.
+        Ok(CoercionPathType::RelabelType) if source != Int4 && target != Int4 => {
+            return Ok(Resolution::Unchanged)
+        }
+        // The session time zone is UTC. These two functions leave
+        // the stored timestamp unchanged.
+        Ok(CoercionPathType::Func(oid))
+            if matches!(
+                PgProc::by_oid(oid as u32)
+                    .expect("pg_cast references pg_proc")
+                    .prosrc,
+                "timestamp_timestamptz" | "timestamptz_timestamp"
+            ) =>
+        {
+            return Ok(Resolution::Unchanged)
+        }
+        Ok(_) => return Ok(Resolution::Convert),
     }
     let (sqlstate, message) = match context {
         CastContext::Assignment => (
@@ -409,6 +249,7 @@ pub(crate) fn convert(
     source: CastType,
     target: CastType,
 ) -> Result<Value> {
+    let function = cast_function(source, target).map(|proc| proc.prosrc);
     let converted_text;
     let value = match (source, value) {
         (CastType::Numeric, Value::Blob(stored)) => {
@@ -432,33 +273,44 @@ pub(crate) fn convert(
         let ty = codec_by_oid(target.oid()).expect("a date or time type has an INPUT");
         return ty.input(Some(connection), &Value::Numeric(*number).to_string());
     }
-    if let (Bytea, Some(target)) = (source, target.integer_type()) {
-        return from_bytea(value, target);
-    }
-    if let (Some(source), Bytea) = (source.integer_type(), target) {
-        return to_bytea(value, source);
-    }
-    if source == Jsonb && target != Json && !target.is_string() {
-        return from_jsonb(connection, value, target);
+    match function {
+        Some("macaddrtomacaddr8") => return crate::pg_type::macaddr_to_macaddr8(value),
+        Some("macaddr8tomacaddr") => return crate::pg_type::macaddr8_to_macaddr(value),
+        Some("bytea_int2" | "bytea_int4" | "bytea_int8") => {
+            return from_bytea(value, target.integer_type().expect("integer result"))
+        }
+        Some("int2_bytea" | "int4_bytea" | "int8_bytea") => {
+            return to_bytea(value, source.integer_type().expect("integer argument"))
+        }
+        Some(
+            "jsonb_bool" | "jsonb_int2" | "jsonb_int4" | "jsonb_int8" | "jsonb_float4"
+            | "jsonb_float8" | "jsonb_numeric",
+        ) => return from_jsonb(connection, value, target),
+        Some("inet_to_cidr") => return inet_to_cidr(value),
+        Some("chartoi4") => return char_to_int4(value),
+        Some("i4tochar") => {
+            if let Value::Numeric(Numeric::Integer(number)) = value {
+                return char_from_int4(*number);
+            }
+        }
+        Some(
+            "date_timestamp" | "date_timestamptz" | "timestamp_date" | "timestamptz_date"
+            | "timestamp_time" | "timestamptz_time",
+        ) => {
+            if let Some(converted) = between_date_and_timestamps(value, source, target) {
+                return converted;
+            }
+        }
+        Some("time_interval" | "interval_time") => {
+            if let Some(converted) = between_time_and_interval(value, source, target) {
+                return converted;
+            }
+        }
+        _ => {}
     }
     if let (Value::Text(text), Json, Jsonb) = (value, source, target) {
         let ty = codec_by_oid(target.oid()).expect("jsonb has an INPUT");
         return ty.input(Some(connection), text.as_str());
-    }
-    if let Some(converted) = between_date_and_timestamps(value, source, target) {
-        return converted;
-    }
-    if let Some(converted) = between_time_and_interval(value, source, target) {
-        return converted;
-    }
-    if let (Inet, Cidr) = (source, target) {
-        return inet_to_cidr(value);
-    }
-    if let (Char, Int4) = (source, target) {
-        return char_to_int4(value);
-    }
-    if let (Value::Numeric(Numeric::Integer(number)), Int4, Char) = (value, source, target) {
-        return char_from_int4(*number);
     }
     if target.is_integer() {
         return to_integer(value, source, target);

@@ -911,8 +911,6 @@ fn translate_cast_expr(
 
     if let (CastDecision::EngineRules, Some(tn)) = (&applied, type_name) {
         let source = type_of(expr, &TypeEnv::new(referenced_tables, resolver));
-        let target = custom_type_cast_chain(tn, resolver.schema())?;
-        check_cast_from_text_input_type(&source, target.as_ref(), tn, resolver)?;
         emit_output_before_cast(program, &source, tn, target_register, resolver)?;
     }
 
