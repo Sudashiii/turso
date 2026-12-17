@@ -2089,12 +2089,13 @@ fn json_array_layout(
 ) -> (JsonElement, usize, Option<TextOutput>) {
     let element_type = type_name.trim_end_matches("[]");
     let dimensions = (type_name.len() - element_type.len()) / 2;
-    // A type whose values are arrays, such as int2vector, says so where it
-    // is registered, and adds one dimension.
-    let element_of_values = crate::pg_type::BUILT_IN_TYPES
-        .iter()
-        .find(|ty| ty.name == element_type)
-        .and_then(|ty| ty.support.array_element());
+    // Vectors add a dimension. A fixed-length type such as name has
+    // typelem too, but its subscripts address raw storage.
+    let element_of_values =
+        turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, element_type)
+            .filter(|ty| ty.typcategory == 'A')
+            .and_then(|ty| turso_pg_catalog::PgType::by_oid(ty.typelem))
+            .map(|element| element.typname);
     let (element, dimensions) = match element_of_values {
         Some(element) => (JsonElement::of_type(element), dimensions + 1),
         None => (JsonElement::of_type(element_type), dimensions),

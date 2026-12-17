@@ -55,7 +55,7 @@ use turso_ext::{
 };
 use turso_pg_catalog::{
     is_writable_object, BuiltinRows, CatalogTable, ObjectCatalog, PgAttrdef, PgDescription, PgEnum,
-    PgIndex, PgInitPrivs, PgNamespace, PgPolicy, PgSequence, RowObject, RowSink,
+    PgIndex, PgInitPrivs, PgNamespace, PgPolicy, PgSequence, PgType, RowObject, RowSink,
 };
 use turso_pg_parser::sqlstate::SQLSTATE_READ_ONLY_SQL_TRANSACTION;
 
@@ -82,7 +82,7 @@ pub(crate) const TABLE_INIT: TableInit = TableInit {
 
 /// Each catalog that the frontend serves from its built-in rows and its
 /// stored table.
-static CATALOG_TABLES: LazyLock<[Catalog; 8]> = LazyLock::new(|| {
+static CATALOG_TABLES: LazyLock<[Catalog; 9]> = LazyLock::new(|| {
     [
         // CREATE SCHEMA and DROP SCHEMA write it, and the schema loader
         // reads it.
@@ -92,6 +92,7 @@ static CATALOG_TABLES: LazyLock<[Catalog; 8]> = LazyLock::new(|| {
         Catalog::of::<PgDescription>(),
         // CREATE TYPE ... AS ENUM and DROP TYPE write it.
         Catalog::of::<PgEnum>(),
+        Catalog::of::<PgType>(),
         // No statement writes it yet. pg_dump compares the ACL of an object
         // with its row here.
         Catalog::of::<PgInitPrivs>(),
@@ -193,7 +194,7 @@ impl Catalog {
     fn of<C: CatalogTable>() -> Self {
         // The dialect reads the SQL as it reads the SQL of the stored
         // table when it loads the schema of a database.
-        let table = catalog_dialect()
+        let mut table = catalog_dialect()
             .parse_table_sql(C::CREATE_SQL, 0)
             .unwrap_or_else(|error| {
                 panic!("the CREATE TABLE of {} is malformed: {error}", C::NAME)
@@ -242,6 +243,13 @@ impl Catalog {
                 format!("SELECT {select_list}, rowid FROM {}{where_clause}", C::NAME)
             })
             .collect();
+        // The stored table keeps function OIDs as integers. Expose the
+        // catalog type on the overlay so output can print the function name.
+        for (column, declared) in table.columns_mut().iter_mut().zip(C::COLUMN_TYPES) {
+            if *declared == "regproc" {
+                column.ty_str = declared.to_string();
+            }
+        }
         let mut catalog = Self {
             table,
             readers,
@@ -1117,7 +1125,7 @@ mod tests {
             .map(|column| column.ty_str.clone())
             .collect();
         assert_eq!(types, ["int4", "name", "int4", "text"]);
-        assert!(overlay_columns("pg_type").is_none());
+        assert!(overlay_columns("pg_type").is_some());
     }
 
     /// The overlay gives a `"char"` and a vector as the type stores it,
