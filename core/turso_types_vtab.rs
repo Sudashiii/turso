@@ -108,7 +108,7 @@ impl TursoTypesCursor {
                         .collect();
                     format!("{}({})", td.display_name(), params.join(", "))
                 };
-                let sql = (!td.is_builtin).then(|| td.to_sql().to_string());
+                let sql = (!td.is_builtin()).then(|| td.to_sql().to_string());
                 self.entries.push((display_name, sql));
             }
         });

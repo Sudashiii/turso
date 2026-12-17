@@ -5,7 +5,7 @@ use super::regtype::regtype_oid_of_text;
 use super::{FormatName, TypeCodec};
 use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, Type};
+use turso_core::types::{Conversion, Order, Type};
 use turso_core::{Connection, LimboError, Result, Value};
 
 /// An oid alias value is the oid of the object, stored as that integer.
@@ -56,14 +56,6 @@ impl Type for OidAlias {
         "integer"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(match self {
-            OidAlias::Class => |connection, text| OidAlias::Class.read(connection, text),
-            OidAlias::Proc => |connection, text| OidAlias::Proc.read(connection, text),
-            OidAlias::Type => |connection, text| OidAlias::Type.read(connection, text),
-        })
-    }
-
     fn coerce(&self) -> Option<Conversion> {
         Some(Conversion::Function(oid_coerce))
     }
@@ -74,6 +66,10 @@ impl Type for OidAlias {
 }
 
 impl TypeCodec for OidAlias {
+    fn input(&self, connection: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        self.read(connection, text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(OidAlias::name(*self))
     }

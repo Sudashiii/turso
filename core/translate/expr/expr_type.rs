@@ -1319,7 +1319,7 @@ pub(in crate::translate) fn cast_target_of(target: TypeRef, schema: &Schema) -> 
         return Ok(target);
     };
 
-    if !type_def.is_domain {
+    if !type_def.is_domain() {
         return Ok(target);
     }
 
@@ -1509,7 +1509,7 @@ fn read_type_unless_exact_numbers(ty: ExprType) -> ExprType {
 }
 
 pub fn is_domain(ty: &ExprType) -> bool {
-    matches!(ty, ExprType::Custom { type_def, .. } if type_def.is_domain)
+    matches!(ty, ExprType::Custom { type_def, .. } if type_def.is_domain())
 }
 
 /// The type's name with each domain replaced by its base type: `boolean[]`
@@ -1559,7 +1559,7 @@ pub fn without_domain(ty: ExprType, schema: &Schema) -> ExprType {
     let ExprType::Custom { type_def, .. } = &ty else {
         return ty;
     };
-    if !type_def.is_domain {
+    if !type_def.is_domain() {
         return ty;
     }
     match schema.without_domains(type_def).ok().flatten() {

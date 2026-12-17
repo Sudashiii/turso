@@ -1165,7 +1165,7 @@ pub(crate) fn check_check_constraint_type(
             ty => dialect_cast_source(ty, schema),
         };
         let domain = || match expr_type() {
-            ExprType::Custom { type_def, .. } if type_def.is_domain => {
+            ExprType::Custom { type_def, .. } if type_def.is_domain() => {
                 Some(type_def.display_name().to_string())
             }
             _ => None,
@@ -1260,7 +1260,7 @@ pub(crate) fn check_column_type(
     if !is_strict {
         // Domain constraints (CHECK, NOT NULL, DEFAULT) are enforced only in
         // STRICT tables. Any other name is a plain declared type with an affinity.
-        if type_def.is_some_and(|td| td.is_domain) {
+        if type_def.is_some_and(|td| td.is_domain()) {
             bail_parse_error!(
                 "domain type columns require STRICT tables: {}.{}",
                 table_name,
@@ -1438,7 +1438,7 @@ fn registered_type_to_declare(
     };
     let name = match element {
         ExprType::Custom { type_def, .. }
-            if type_def.is_builtin && !type_def.is_domain && !type_def.changes_stored_value() =>
+            if type_def.is_builtin() && !type_def.changes_stored_value() =>
         {
             type_def.stored_name().to_string()
         }
@@ -1469,7 +1469,7 @@ fn check_ctas_column_types(
         };
         match element {
             ExprType::Custom { type_def, .. }
-                if type_def.is_domain || type_def.changes_stored_value() =>
+                if type_def.is_domain() || type_def.changes_stored_value() =>
             {
                 checks.check_ctas_column_type(name, Some(type_def.display_name()))?
             }
@@ -3727,7 +3727,7 @@ pub fn translate_alter_type(
     let Some(type_def) = resolver.schema().get_type_def_unchecked(&normalized_name) else {
         bail_parse_error!("no such type: {shown}");
     };
-    if type_def.is_builtin {
+    if type_def.is_builtin() {
         bail_parse_error!("cannot alter built-in type: {shown}");
     }
     let (Some(values), Some(identity)) = (type_def.enum_values(), type_def.enum_identity()) else {
@@ -3828,7 +3828,7 @@ pub fn translate_drop_type(
 
     // A domain is a type, so DROP TYPE drops it, as in PostgreSQL. Only
     // DROP DOMAIN checks the kind of its target.
-    if is_domain_drop && !type_def.is_domain {
+    if is_domain_drop && !type_def.is_domain() {
         return Err(LimboError::WrongObjectType(Box::new(
             crate::error::WrongObjectType {
                 name: shown,
@@ -3839,7 +3839,7 @@ pub fn translate_drop_type(
     }
 
     // Check if built-in type
-    if type_def.is_builtin {
+    if type_def.is_builtin() {
         bail_parse_error!("cannot drop built-in type: {shown}");
     }
 
@@ -3963,7 +3963,7 @@ fn find_enum_label_dependent(
     let domains_over_type: Vec<&Arc<TypeDef>> = schema
         .type_registry()
         .values()
-        .filter(|type_def| type_def.is_domain)
+        .filter(|type_def| type_def.is_domain())
         .filter(|type_def| {
             schema
                 .resolve_type_unchecked(type_def.stored_name())
@@ -4009,7 +4009,7 @@ fn find_enum_label_dependent(
         let exprs = domain
             .default_expr()
             .into_iter()
-            .chain(domain.domain_checks.iter().map(|check| &*check.check));
+            .chain(domain.domain_checks().iter().map(|check| &*check.check));
         for expr in exprs {
             walk_expr(expr, &mut |expr| {
                 mentions_label |= is_the_label(expr);
@@ -4102,9 +4102,6 @@ pub(crate) fn type_def_uses_type(type_def: &TypeDef, registry_key: &str) -> Resu
     let TypeDef {
         name: _,
         key: _,
-        is_builtin: _,
-        not_null: _,
-        is_domain: _,
         accepts_collate: _,
         range_offsets: _,
         order: _,
@@ -4118,37 +4115,41 @@ pub(crate) fn type_def_uses_type(type_def: &TypeDef, registry_key: &str) -> Resu
         params_optional: _,
         array_element: _,
         sql: _,
-        domain_checks,
         kind,
     } = type_def;
     let (type_names, exprs): (Vec<&str>, Vec<&ast::Expr>) = match kind {
-        TypeDefKind::Custom {
+        TypeDefKind::Builtin {
             params,
             base,
             encode,
             coerce,
             cast,
-            default,
-            // These name functions and comparison rules, never a type.
-            operators: _,
+            stored: _,
             operator_signatures: _,
-            // Labels are text and ids are integers.
-            enum_values: _,
-            enum_identity: _,
-            // Worked out from the parts above.
-            kinds: _,
         } => (
             std::iter::once(base.as_str())
-                // `CREATE TYPE outer_t(value inner_t)` converts every value
-                // with inner_t.
                 .chain(params.iter().filter_map(|param| param.ty.as_deref()))
                 .collect(),
-            // A conversion written in Rust names no type.
             [encode, coerce, cast]
                 .into_iter()
                 .flatten()
                 .filter_map(Conversion::expr)
-                .chain(default.as_deref())
+                .collect(),
+        ),
+        // Enum labels are data. Their integer IDs have no type dependencies.
+        TypeDefKind::Enum { .. } => return Ok(false),
+        TypeDefKind::Domain {
+            base,
+            default,
+            checks,
+            stored: _,
+            not_null: _,
+        } => (
+            std::vec![base.as_str()],
+            default
+                .as_deref()
+                .into_iter()
+                .chain(checks.iter().map(|c| c.check.as_ref()))
                 .collect(),
         ),
         TypeDefKind::Struct(StructDef { fields }) => (
@@ -4175,8 +4176,7 @@ pub(crate) fn type_def_uses_type(type_def: &TypeDef, registry_key: &str) -> Resu
     {
         return Ok(true);
     }
-    let domain_checks = domain_checks.iter().map(|c| c.check.as_ref());
-    for expr in exprs.into_iter().chain(domain_checks) {
+    for expr in exprs {
         if expr_casts_to_type(expr, registry_key)? {
             return Ok(true);
         }

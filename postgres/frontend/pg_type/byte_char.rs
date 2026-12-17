@@ -3,9 +3,10 @@
 
 use super::{type_param, FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, TextOutput, Type};
-use turso_core::{Numeric, Result, Value};
+use turso_core::types::{Order, TextOutput, Type};
+use turso_core::{Connection, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE};
 
 /// The type of one byte of text, which PostgreSQL's catalogs use for the
@@ -30,10 +31,6 @@ impl Type for ByteChar {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| Ok(Value::from_i64(i64::from(char_input(text)))))
-    }
-
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(char_output))
     }
@@ -44,6 +41,10 @@ impl Type for ByteChar {
 }
 
 impl TypeCodec for ByteChar {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        Ok(Value::from_i64(i64::from(char_input(text))))
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("\"char\"")
     }

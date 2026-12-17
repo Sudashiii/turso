@@ -27,10 +27,11 @@ use output::interval_output;
 pub(crate) use output::{interval_text, Fields};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::type_ordering::{OrderingDef, TypeOrdering};
-use turso_core::types::{Order, TextInput, TextOutput, Type, ValueRef};
-use turso_core::{Result, Value};
+use turso_core::types::{Order, TextOutput, Type, ValueRef};
+use turso_core::{Connection, Result, Value};
 use turso_pg_parser::sqlstate::SQLSTATE_DATATYPE_MISMATCH;
 
 const STORED_LEN: usize = 16;
@@ -135,10 +136,6 @@ impl Type for IntervalType {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| interval_input(text))
-    }
-
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(interval_output))
     }
@@ -149,6 +146,10 @@ impl Type for IntervalType {
 }
 
 impl TypeCodec for IntervalType {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        interval_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("interval")
     }

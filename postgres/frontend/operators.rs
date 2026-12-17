@@ -6,7 +6,7 @@ use crate::catalog::{pg_type_category, pg_type_name, pg_type_oid};
 use crate::error::{sqlstate_error, sqlstate_error_with_hint};
 use crate::functions::{built_in_input_error, format_type, undefined_operator_of};
 use crate::pg_type::{
-    built_in_type, type_input, DateOperator, FloatOperator, FloatType, IntegerOperator,
+    built_in_type, codec_by_oid, DateOperator, FloatOperator, FloatType, IntegerOperator,
     IntegerType, IntervalOperator,
 };
 use turso_core::ast;
@@ -181,9 +181,8 @@ fn read_string_literals(operands: &[OperandType], chosen: &ChosenOperator) -> Re
         if wanted.array_dimensions > 0 {
             continue;
         }
-        let input = pg_type_oid(&wanted.name).and_then(crate::pg_type::type_input);
-        if let Some(input) = input {
-            match input(None, literal) {
+        if let Some(ty) = pg_type_oid(&wanted.name).and_then(codec_by_oid) {
+            match ty.input(None, literal) {
                 Err(error) if crate::error::sqlstate(&error) != SQLSTATE_FEATURE_NOT_SUPPORTED => {
                     return Err(error)
                 }
@@ -1284,7 +1283,7 @@ pub(crate) fn choose_list_operator(
         ty
     };
     let is_number = pg_type_category(common) == Some('N');
-    let Some(row) = row.filter(|_| is_number || type_input(common).is_some()) else {
+    let Some(row) = row.filter(|_| is_number || codec_by_oid(common).is_some()) else {
         return Ok(Some(OperatorChoice::LeftToTheEngine));
     };
     let literals: Vec<&String> = operands

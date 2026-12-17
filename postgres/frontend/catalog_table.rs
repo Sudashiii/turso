@@ -45,7 +45,7 @@ use turso_core::ast;
 use turso_core::dialect::{parse_statement, Dialect};
 use turso_core::native_ext::{VirtualTable, VirtualTableCursor, VirtualTableModule};
 use turso_core::schema::{BTreeTable, Column, Schema};
-use turso_core::types::{IOCompletions, IOResultOr, TextInput};
+use turso_core::types::{IOCompletions, IOResultOr};
 use turso_core::{
     Completion, Connection, IOResult, Insn, LimboError, NamespaceId, Numeric, OpenOptions,
     ProgramBuilder, Result, Statement, StepResult, Value,
@@ -492,7 +492,7 @@ enum BuiltinReader {
     /// The type stores the value as the row holds it.
     AsHeld,
     /// The INPUT of the type reads the text of the value.
-    Input(TextInput),
+    Input(&'static dyn crate::pg_type::TypeCodec),
     /// The column is an array of this type. A cast from text to the array
     /// reads the text of the value.
     Array(CastType),
@@ -510,7 +510,7 @@ impl BuiltinReader {
                 .unwrap_or_else(|| panic!("missing array type for {relation}.{}", column.name));
             return Self::Array(element);
         }
-        match crate::pg_type::input_of_type_that_stores_no_text(&column.ty_str) {
+        match crate::pg_type::non_text_codec(&column.ty_str) {
             Some(input) => Self::Input(input),
             None => Self::AsHeld,
         }
@@ -523,7 +523,7 @@ impl BuiltinReader {
         };
         *value = match self {
             Self::AsHeld => return Ok(()),
-            Self::Input(input) => input(None, text.as_str())?,
+            Self::Input(ty) => ty.input(None, text.as_str())?,
             Self::Array(element) => crate::cast_planning::convert_array(
                 connection,
                 value,

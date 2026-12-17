@@ -2,9 +2,10 @@
 
 use super::{FormatName, TypeCodec};
 use crate::functions::{invalid_json, jsonb_text};
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, Type};
-use turso_core::{Result, Value};
+use turso_core::types::{Order, Type};
+use turso_core::{Connection, Result, Value};
 
 /// PostgreSQL's json: JSON text, stored exactly as it is written, with its
 /// spaces, the order of its fields and fields with the same name. Only the
@@ -33,16 +34,16 @@ impl Type for Json {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| json_input(text))
-    }
-
     fn order(&self) -> Order {
         Order::Unordered
     }
 }
 
 impl TypeCodec for Json {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        json_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("json")
     }
@@ -105,10 +106,6 @@ impl Type for Jsonb {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| jsonb_input(text))
-    }
-
     fn casts_to_numbers_and_booleans(&self) -> bool {
         true
     }
@@ -119,6 +116,10 @@ impl Type for Jsonb {
 }
 
 impl TypeCodec for Jsonb {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        jsonb_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("jsonb")
     }

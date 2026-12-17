@@ -3,9 +3,10 @@
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use crate::functions::parse_pg_bool;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
-use turso_core::{Numeric, Result, Value};
+use turso_core::types::{Conversion, Order, TextOutput, Type};
+use turso_core::{Connection, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION};
 
 /// PostgreSQL's boolean. A value is stored as the integer 1 for true and 0
@@ -36,10 +37,6 @@ impl Type for Boolean {
 
     fn distinct_storage(&self) -> bool {
         true
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| bool_input(text))
     }
 
     fn output(&self) -> Option<TextOutput> {
@@ -117,6 +114,10 @@ fn bool_cast(value: &Value, _params: &[Value]) -> Result<Value> {
 }
 
 impl TypeCodec for Boolean {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        bool_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("boolean")
     }

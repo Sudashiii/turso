@@ -2,10 +2,11 @@
 
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::type_ordering::TypeOrdering;
-use turso_core::types::{Conversion, Order, TextInput, Type};
-use turso_core::{ArrayValue, Numeric, Result, Value};
+use turso_core::types::{Conversion, Order, Type};
+use turso_core::{ArrayValue, Connection, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_CANNOT_COERCE, SQLSTATE_INVALID_TEXT_REPRESENTATION,
     SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
@@ -172,13 +173,6 @@ impl Type for Vector {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(match self {
-            Vector::Int2 => |_, text| Vector::Int2.read(text),
-            Vector::Oid => |_, text| Vector::Oid.read(text),
-        })
-    }
-
     fn coerce(&self) -> Option<Conversion> {
         Some(Conversion::Function(match self {
             Vector::Int2 => |value, _| Vector::Int2.check_vector(value),
@@ -199,6 +193,10 @@ impl Type for Vector {
 }
 
 impl TypeCodec for Vector {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        self.read(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(Vector::name(*self))
     }
@@ -274,7 +272,7 @@ mod tests {
     fn a_blob_is_a_vector_only_if_it_starts_at_subscript_zero() {
         let one_based = ArrayValue::new(vec![Value::from_i64(1)]).encode().unwrap();
         assert!(Vector::Int2.check_vector(&one_based).is_err());
-        let zero_based = Vector::Int2.input().unwrap()(None, "1").unwrap();
+        let zero_based = Vector::Int2.input(None, "1").unwrap();
         assert!(Vector::Int2.check_vector(&zero_based).is_ok());
     }
 }

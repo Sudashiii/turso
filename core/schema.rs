@@ -18,9 +18,9 @@ use crate::translate::index::{resolve_index_method_parameters, resolve_sorted_co
 use crate::translate::planner::ROWID_STRS;
 use crate::translate::schema::type_def_uses_type;
 use crate::type_ordering::TypeOrdering;
+use crate::types::Conversion;
 use crate::types::IOResultOr;
 use crate::types::StrictType;
-use crate::types::{Conversion, UserType};
 use crate::types::{IOResult, ImmutableRecord, ImmutableRecordRef};
 use crate::util::{is_builtin_strict_type, normalize_ident};
 use crate::vdbe::affinity::Affinity;
@@ -131,7 +131,7 @@ impl Trigger {
 
 use crate::ast::{
     self, ColumnDefinition, Expr, InitDeferredPred, Literal, Name, NullsOrder, RefAct, ResolveType,
-    SortOrder, TypeOperator,
+    SortOrder,
 };
 use crate::ast::{Cmd, CreateTableBody, Stmt};
 use crate::dialect::{
@@ -265,28 +265,31 @@ pub struct UnionDef {
     pub tag_names: Arc<[String]>,
 }
 
-/// The kind-specific payload of a custom type.
+/// The data that each kind of type needs for execution.
 #[derive(Debug, Clone)]
 pub enum TypeDefKind {
-    Custom {
+    Builtin {
         params: std::vec::Vec<ast::TypeParam>,
         base: String,
+        stored: BuiltinType,
         encode: Option<Conversion>,
         coerce: Option<Conversion>,
-        /// What a CAST to the type does to its value before the type stores
-        /// it (see `Type::cast`).
         cast: Option<Conversion>,
-        /// The kinds of value the type reads as and stores. `None` only while
-        /// the type is being registered (see Schema::update_value_types).
-        kinds: Option<BuiltinType>,
-        operators: std::vec::Vec<TypeOperator>,
-        /// How operators such as `+` and `-x` run on values of this type.
         operator_signatures: std::vec::Vec<OperatorSignature>,
+    },
+    Enum {
+        params: std::vec::Vec<ast::TypeParam>,
+        encode: Conversion,
+        values: Arc<[crate::types::EnumValue]>,
+        identity: u64,
+    },
+    Domain {
+        base: String,
+        // A domain can be loaded before its base type.
+        stored: Option<BuiltinType>,
+        not_null: bool,
+        checks: std::vec::Vec<ast::DomainConstraint>,
         default: Option<Box<ast::Expr>>,
-        /// The labels of an enum type, in the order it sorts them.
-        enum_values: Option<Arc<[crate::types::EnumValue]>>,
-        /// The identity of an enum type.
-        enum_identity: Option<u64>,
     },
     Struct(StructDef),
     Union(UnionDef),
@@ -352,7 +355,7 @@ impl ResolvedType {
 
     /// Whether the leaf type is a domain.
     pub fn is_domain(&self) -> bool {
-        self.chain[0].is_domain
+        self.chain[0].is_domain()
     }
 
     /// The order values of the type compare in. A domain has the order of the
@@ -377,7 +380,7 @@ impl ResolvedType {
     /// the type a domain is based on. None for a domain over a plain SQLite
     /// type, such as `CREATE DOMAIN pos AS integer`.
     pub fn base_type(&self) -> Option<&Arc<TypeDef>> {
-        self.chain.iter().find(|type_def| !type_def.is_domain)
+        self.chain.iter().find(|type_def| !type_def.is_domain())
     }
 
     /// The SQL type the type takes as input: the `value` type of the type, or
@@ -406,7 +409,7 @@ impl ResolvedType {
     pub fn reads_stored_values_unchanged(&self) -> bool {
         self.chain
             .iter()
-            .all(|td| matches!(td.kind, TypeDefKind::Custom { .. }))
+            .all(|td| !td.is_struct() && !td.is_union())
     }
 
     /// Find the first DEFAULT expression in the type chain (child first, then ancestors).
@@ -424,7 +427,9 @@ impl ResolvedType {
 
     /// Whether the type refuses NULL: some type in the chain is NOT NULL.
     pub fn not_null(&self) -> bool {
-        self.chain.iter().any(|td| td.not_null)
+        self.chain
+            .iter()
+            .any(|td| matches!(td.kind, TypeDefKind::Domain { not_null: true, .. }))
     }
 
     /// Whether values of the type take a COLLATE. A domain answers as its
@@ -442,10 +447,6 @@ impl ResolvedType {
 pub struct TypeDef {
     pub(crate) name: String,
     pub(crate) key: type_key::TypeKey,
-    pub is_builtin: bool,
-    pub not_null: bool,
-    /// Whether this is a domain (CREATE DOMAIN) vs a custom type (CREATE TYPE).
-    pub is_domain: bool,
     /// The offsets a RANGE frame over values of the type may have. None for a
     /// domain, which takes the offsets of the type it is based on.
     pub range_offsets: Option<RangeOffsets>,
@@ -488,9 +489,6 @@ pub struct TypeDef {
     pub array_element: Option<String>,
     /// Original SQL for round-trip persistence. Stored verbatim from creation.
     pub sql: String,
-    /// CHECK constraints from CREATE DOMAIN, stored as first-class data.
-    /// Empty for regular CREATE TYPE definitions.
-    pub domain_checks: std::vec::Vec<ast::DomainConstraint>,
     pub kind: TypeDefKind,
 }
 
@@ -515,6 +513,21 @@ impl TypeDef {
     /// The name that a user wrote for the type.
     pub fn display_name(&self) -> &str {
         self.key.name()
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.kind, TypeDefKind::Builtin { .. })
+    }
+
+    pub fn is_domain(&self) -> bool {
+        matches!(self.kind, TypeDefKind::Domain { .. })
+    }
+
+    pub(crate) fn domain_checks(&self) -> &[ast::DomainConstraint] {
+        match &self.kind {
+            TypeDefKind::Domain { checks, .. } => checks,
+            _ => &[],
+        }
     }
 
     /// Returns true if this is a STRUCT type.
@@ -543,18 +556,19 @@ impl TypeDef {
         }
     }
 
-    /// The ENCODE of the type (Custom types only).
+    /// The ENCODE of the type.
     pub fn encode(&self) -> Option<&Conversion> {
         match &self.kind {
-            TypeDefKind::Custom { encode, .. } => encode.as_ref(),
+            TypeDefKind::Builtin { encode, .. } => encode.as_ref(),
+            TypeDefKind::Enum { encode, .. } => Some(encode),
             _ => None,
         }
     }
 
-    /// The COERCE of the type (Custom types only).
+    /// The COERCE of the type.
     pub fn coerce(&self) -> Option<&Conversion> {
         match &self.kind {
-            TypeDefKind::Custom { coerce, .. } => coerce.as_ref(),
+            TypeDefKind::Builtin { coerce, .. } => coerce.as_ref(),
             _ => None,
         }
     }
@@ -564,11 +578,10 @@ impl TypeDef {
         self.encode().is_some() || self.coerce().is_some()
     }
 
-    /// What a CAST to the type does to its value before the type stores it
-    /// (Custom types only).
+    /// What a CAST to the type does to its value before the type stores it.
     pub fn cast(&self) -> Option<&Conversion> {
         match &self.kind {
-            TypeDefKind::Custom { cast, .. } => cast.as_ref(),
+            TypeDefKind::Builtin { cast, .. } => cast.as_ref(),
             _ => None,
         }
     }
@@ -584,15 +597,16 @@ impl TypeDef {
     /// Returns the base type name.
     pub fn base(&self) -> &str {
         match &self.kind {
-            TypeDefKind::Custom { base, .. } => base,
+            TypeDefKind::Builtin { base, .. } | TypeDefKind::Domain { base, .. } => base,
+            TypeDefKind::Enum { .. } => "integer",
             TypeDefKind::Struct(_) | TypeDefKind::Union(_) => "blob",
         }
     }
 
-    /// Returns the params (Custom types only, empty for Struct/Union).
+    /// Parameters of the type, including the value it takes.
     pub fn params(&self) -> &[ast::TypeParam] {
         match &self.kind {
-            TypeDefKind::Custom { params, .. } => params,
+            TypeDefKind::Builtin { params, .. } | TypeDefKind::Enum { params, .. } => params,
             _ => &[],
         }
     }
@@ -600,8 +614,8 @@ impl TypeDef {
     /// The labels of an enum type, in the order it sorts them.
     pub fn enum_values(&self) -> Option<&[crate::types::EnumValue]> {
         match &self.kind {
-            TypeDefKind::Custom { enum_values, .. } => enum_values.as_deref(),
-            TypeDefKind::Struct(_) | TypeDefKind::Union(_) => None,
+            TypeDefKind::Enum { values, .. } => Some(values),
+            _ => None,
         }
     }
 
@@ -609,8 +623,8 @@ impl TypeDef {
     /// change.
     pub fn enum_identity(&self) -> Option<u64> {
         match &self.kind {
-            TypeDefKind::Custom { enum_identity, .. } => *enum_identity,
-            TypeDefKind::Struct(_) | TypeDefKind::Union(_) => None,
+            TypeDefKind::Enum { identity, .. } => Some(*identity),
+            _ => None,
         }
     }
 
@@ -624,49 +638,29 @@ impl TypeDef {
 
     /// The kind of value the type stores. STRUCT and UNION values are blobs.
     pub fn stored_type(&self) -> BuiltinType {
-        self.kinds()
-    }
-
-    /// Whether the type's kinds are still to be worked out, which is only
-    /// the case while it is being registered.
-    fn kinds_pending(&self) -> bool {
-        matches!(self.kind, TypeDefKind::Custom { kinds: None, .. })
-    }
-
-    fn kinds(&self) -> BuiltinType {
         match &self.kind {
-            TypeDefKind::Custom {
-                kinds: Some(kinds), ..
-            } => *kinds,
-            TypeDefKind::Custom { kinds: None, .. } => panic!(
-                "kinds of type {} were read before they were worked out",
+            TypeDefKind::Builtin { stored, .. }
+            | TypeDefKind::Domain {
+                stored: Some(stored),
+                ..
+            } => *stored,
+            TypeDefKind::Domain { stored: None, .. } => panic!(
+                "storage of domain {} was read before its base type was resolved",
                 self.name
             ),
+            TypeDefKind::Enum { .. } => BuiltinType::Integer,
             TypeDefKind::Struct(_) | TypeDefKind::Union(_) => BuiltinType::Blob,
         }
     }
 
-    fn set_kinds(&mut self, new_kinds: BuiltinType) {
-        match &mut self.kind {
-            TypeDefKind::Custom { kinds, .. } => *kinds = Some(new_kinds),
-            TypeDefKind::Struct(_) | TypeDefKind::Union(_) => {
-                unreachable!("STRUCT and UNION types are never pending")
-            }
-        }
+    fn storage_pending(&self) -> bool {
+        matches!(self.kind, TypeDefKind::Domain { stored: None, .. })
     }
 
     /// Whether ORDER BY and CREATE INDEX accept values of the type: it has an
     /// order.
     pub fn is_sortable(&self) -> bool {
         !matches!(self.order, crate::types::Order::Unordered)
-    }
-
-    /// Returns the operators (Custom types only, empty for Struct/Union).
-    pub fn operators(&self) -> &[TypeOperator] {
-        match &self.kind {
-            TypeDefKind::Custom { operators, .. } => operators,
-            _ => &[],
-        }
     }
 
     /// Whether arithmetic with an integer or a decimal gives a value of this
@@ -695,7 +689,7 @@ impl TypeDef {
     /// Every operator signature of the type, declared or built in.
     pub fn all_operator_signatures(&self) -> &[OperatorSignature] {
         match &self.kind {
-            TypeDefKind::Custom {
+            TypeDefKind::Builtin {
                 operator_signatures,
                 ..
             } => operator_signatures,
@@ -703,10 +697,10 @@ impl TypeDef {
         }
     }
 
-    /// Returns the default expression (Custom types only).
+    /// The default declared by CREATE DOMAIN.
     pub fn default_expr(&self) -> Option<&ast::Expr> {
         match &self.kind {
-            TypeDefKind::Custom { default, .. } => default.as_deref(),
+            TypeDefKind::Domain { default, .. } => default.as_deref(),
             _ => None,
         }
     }
@@ -747,7 +741,32 @@ impl TypeDef {
                 ty.base()
             )));
         };
-        Ok(Self::from_type(ty, true, Some(stored), String::new()))
+        Ok(Self {
+            name: ty.name().to_string(),
+            key: type_key::TypeKey::parse(ty.name()),
+            range_offsets: Some(ty.range_offsets()),
+            accepts_collate: Some(ty.accepts_collate()),
+            order: ty.order(),
+            is_type_of_conditions: ty.is_type_of_conditions(),
+            is_pseudo: ty.is_pseudo(),
+            casts_to_numbers_and_booleans: ty.casts_to_numbers_and_booleans(),
+            distinct_storage: ty.distinct_storage(),
+            input: None,
+            output: ty.output(),
+            subscript: ty.subscript(),
+            params_optional: ty.params_optional(),
+            array_element: ty.array_element().map(str::to_string),
+            sql: String::new(),
+            kind: TypeDefKind::Builtin {
+                params: ty.params(),
+                base: ty.base().to_string(),
+                encode: ty.encode(),
+                coerce: ty.coerce(),
+                cast: ty.cast(),
+                stored,
+                operator_signatures: ty.operator_signatures(),
+            },
+        })
     }
 
     /// Construct a TypeDef from a parsed CREATE TYPE statement.
@@ -758,17 +777,28 @@ impl TypeDef {
         body: &ast::CreateTypeBody,
         sql: String,
     ) -> crate::Result<Self> {
-        Ok(match body {
+        let mut order = crate::types::Order::Unordered;
+        let mut output = None;
+        let kind = match body {
             ast::CreateTypeBody::Enum { labels, identity } => {
                 let values = crate::types::resolve_enum_values(labels)?;
                 let identity =
                     identity.unwrap_or_else(|| crate::types::enum_identity_of(type_name, &values));
-                Self::from_type(
-                    &UserType::enumeration(type_name, identity, enum_ranks, rank_source, values)?,
-                    false,
-                    None,
-                    sql,
-                )
+                order =
+                    crate::types::Order::Own(enum_ranks.order(identity, &values, rank_source)?);
+                let values: Arc<[_]> = values.into();
+                output = Some(crate::types::enum_output(Arc::clone(&values)));
+                let display_name = type_key::display_name_of_key(&crate::util::dequote(type_name));
+                let encode = crate::types::enum_encode(&display_name, &values);
+                TypeDefKind::Enum {
+                    params: std::vec![ast::TypeParam {
+                        name: "value".to_string(),
+                        ty: Some("any".to_string())
+                    }],
+                    encode: Conversion::Expr(Box::new(encode)),
+                    values,
+                    identity,
+                }
             }
             ast::CreateTypeBody::Struct(fields) => {
                 let struct_fields: Vec<StructFieldDef> = fields
@@ -782,30 +812,9 @@ impl TypeDef {
                         }
                     })
                     .try_collect()?;
-                Self {
-                    name: type_name.to_string(),
-                    key: type_key::TypeKey::parse(type_name),
-                    is_builtin: false,
-                    not_null: false,
-                    is_domain: false,
-                    range_offsets: Some(RangeOffsets::None),
-                    accepts_collate: Some(false),
-                    order: crate::types::Order::Unordered,
-                    is_type_of_conditions: false,
-                    is_pseudo: false,
-                    casts_to_numbers_and_booleans: false,
-                    distinct_storage: false,
-                    input: None,
-                    output: None,
-                    subscript: None,
-                    params_optional: false,
-                    array_element: None,
-                    sql,
-                    domain_checks: std::vec::Vec::new(),
-                    kind: TypeDefKind::Struct(StructDef {
-                        fields: struct_fields,
-                    }),
-                }
+                TypeDefKind::Struct(StructDef {
+                    fields: struct_fields,
+                })
             }
             ast::CreateTypeBody::Union(fields) => {
                 if fields.len() > 256 {
@@ -827,79 +836,30 @@ impl TypeDef {
                         }
                     })
                     .try_collect()?;
-                Self {
-                    name: type_name.to_string(),
-                    key: type_key::TypeKey::parse(type_name),
-                    is_builtin: false,
-                    not_null: false,
-                    is_domain: false,
-                    range_offsets: Some(RangeOffsets::None),
-                    accepts_collate: Some(false),
-                    order: crate::types::Order::Unordered,
-                    is_type_of_conditions: false,
-                    is_pseudo: false,
-                    casts_to_numbers_and_booleans: false,
-                    distinct_storage: false,
-                    input: None,
-                    output: None,
-                    subscript: None,
-                    params_optional: false,
-                    array_element: None,
-                    sql,
-                    domain_checks: std::vec::Vec::new(),
-                    kind: TypeDefKind::Union(UnionDef {
-                        // Arc<[T]> is a shared-pointer boundary: collect directly,
-                        // skipping the intermediate allocator Vec.
-                        tag_names: variants.iter().map(|v| v.tag_name.clone()).collect(),
-                        variants,
-                    }),
-                }
+                TypeDefKind::Union(UnionDef {
+                    tag_names: variants.iter().map(|v| v.tag_name.clone()).collect(),
+                    variants,
+                })
             }
-        })
-    }
-
-    /// The definition of the type `ty`. `kinds` is None for a user type,
-    /// whose kinds are worked out once it is registered.
-    fn from_type(
-        ty: &dyn crate::types::Type,
-        is_builtin: bool,
-        kinds: Option<BuiltinType>,
-        sql: String,
-    ) -> Self {
-        Self {
-            name: ty.name().to_string(),
-            key: type_key::TypeKey::parse(ty.name()),
-            is_builtin,
-            not_null: false,
-            is_domain: false,
-            range_offsets: Some(ty.range_offsets()),
-            accepts_collate: Some(ty.accepts_collate()),
-            order: ty.order(),
-            is_type_of_conditions: ty.is_type_of_conditions(),
-            is_pseudo: ty.is_pseudo(),
-            casts_to_numbers_and_booleans: ty.casts_to_numbers_and_booleans(),
-            distinct_storage: ty.distinct_storage(),
+        };
+        Ok(Self {
+            name: type_name.to_string(),
+            key: type_key::TypeKey::parse(type_name),
+            range_offsets: Some(RangeOffsets::None),
+            accepts_collate: Some(false),
+            order,
+            is_type_of_conditions: false,
+            is_pseudo: false,
+            casts_to_numbers_and_booleans: false,
+            distinct_storage: false,
             input: None,
-            output: ty.output(),
-            subscript: ty.subscript(),
-            params_optional: ty.params_optional(),
-            array_element: ty.array_element().map(str::to_string),
+            output,
+            subscript: None,
+            params_optional: false,
+            array_element: None,
             sql,
-            domain_checks: std::vec::Vec::new(),
-            kind: TypeDefKind::Custom {
-                params: ty.params(),
-                base: ty.base().to_string(),
-                encode: ty.encode(),
-                coerce: ty.coerce(),
-                cast: ty.cast(),
-                kinds,
-                operators: ty.operators(),
-                operator_signatures: ty.operator_signatures(),
-                default: ty.default(),
-                enum_values: ty.enum_values().map(Into::into),
-                enum_identity: ty.enum_identity(),
-            },
-        }
+            kind,
+        })
     }
 
     /// Construct a TypeDef from a parsed CREATE DOMAIN statement.
@@ -915,9 +875,6 @@ impl TypeDef {
         Self {
             name: domain_name.to_string(),
             key: type_key::TypeKey::parse(domain_name),
-            is_builtin: false,
-            not_null,
-            is_domain: true,
             range_offsets: None,
             accepts_collate: None,
             order: crate::types::Order::Stored,
@@ -931,21 +888,12 @@ impl TypeDef {
             params_optional: false,
             array_element: None,
             sql,
-            domain_checks: constraints.to_vec(),
-            kind: TypeDefKind::Custom {
-                params: std::vec::Vec::new(),
+            kind: TypeDefKind::Domain {
                 base: base_type.to_string(),
-                encode: None,
-                coerce: None,
-                // A CAST to a domain converts as the type it is based on.
-                cast: None,
-                // A domain has the arithmetic of the type it is based on.
-                kinds: None,
-                operators: std::vec::Vec::new(),
-                operator_signatures: std::vec::Vec::new(),
+                stored: None,
+                not_null,
+                checks: constraints.to_vec(),
                 default,
-                enum_values: None,
-                enum_identity: None,
             },
         }
     }
@@ -954,7 +902,7 @@ impl TypeDef {
     /// name, as the registered `text` takes TEXT. It is the type that a
     /// plain value of that storage class has.
     pub fn is_storage_class_type(&self) -> bool {
-        self.is_builtin && self.value_input_type().eq_ignore_ascii_case(&self.name)
+        self.is_builtin() && self.value_input_type().eq_ignore_ascii_case(&self.name)
     }
 
     /// The expected input type for `value` in this custom type.
@@ -2231,7 +2179,7 @@ impl Schema {
     /// The order values of `type_def` compare in. A domain has the order of
     /// the type it is based on.
     pub fn type_ordering(&self, type_def: &TypeDef) -> Option<TypeOrdering> {
-        if !type_def.is_domain {
+        if !type_def.is_domain() {
             return type_def.ordering();
         }
         self.resolve_type_unchecked(&type_def.name)
@@ -2242,7 +2190,7 @@ impl Schema {
     /// Whether ORDER BY and CREATE INDEX accept values of `type_def`. A domain
     /// is as sortable as its base type.
     pub fn type_is_sortable(&self, type_def: &TypeDef) -> bool {
-        if !type_def.is_domain {
+        if !type_def.is_domain() {
             return type_def.is_sortable();
         }
         self.resolve_type_unchecked(&type_def.name)
@@ -2254,7 +2202,7 @@ impl Schema {
 
     /// Whether `type_def` is an enum type, or a domain over one.
     pub fn type_is_enum(&self, type_def: &TypeDef) -> bool {
-        if !type_def.is_domain {
+        if !type_def.is_domain() {
             return type_def.enum_values().is_some();
         }
         self.resolve_type_unchecked(&type_def.name)
@@ -2519,7 +2467,7 @@ impl Schema {
     /// sorts and computes with its values as that type does. None for a domain
     /// over a plain SQLite type, such as `CREATE DOMAIN pos AS integer`.
     pub fn without_domains(&self, type_def: &Arc<TypeDef>) -> Result<Option<Arc<TypeDef>>> {
-        if !type_def.is_domain {
+        if !type_def.is_domain() {
             return Ok(Some(type_def.clone()));
         }
         let resolved = self
@@ -2553,7 +2501,7 @@ impl Schema {
         }
         let col_name = column.name.clone();
         for td in &resolved.chain {
-            for (i, dc) in td.domain_checks.iter().enumerate() {
+            for (i, dc) in td.domain_checks().iter().enumerate() {
                 let rewritten = rewrite_value_to_column(&dc.check, &col_name);
                 let name = dc
                     .name
@@ -2731,16 +2679,13 @@ impl Schema {
         Ok(())
     }
 
-    /// Works out the kinds of value each newly added type reads as and
-    /// stores. A type's kinds can depend on the kinds of the types its
-    /// definition names (see type_def_uses_type), so a type is worked out only
-    /// after all of those are, whatever order the types were added in. Built-in
-    /// types name their kinds when they are created.
+    /// Resolve domain storage in dependency order, even when a domain
+    /// was loaded before its base type.
     fn update_value_types(&mut self) -> Result<()> {
         let mut pending: std::vec::Vec<String> = self
             .type_registry
             .iter()
-            .filter(|(_, type_def)| type_def.kinds_pending())
+            .filter(|(_, type_def)| type_def.storage_pending())
             .map(|(key, _)| key.clone())
             .collect();
         pending.sort();
@@ -2761,7 +2706,7 @@ impl Schema {
                 waits_for.into_iter().partition(|(_, names)| {
                     names
                         .iter()
-                        .all(|name| !self.type_registry[name].kinds_pending())
+                        .all(|name| !self.type_registry[name].storage_pending())
                 });
             if ready.is_empty() {
                 let names: std::vec::Vec<&str> = waiting
@@ -2785,7 +2730,10 @@ impl Schema {
                     )));
                 };
                 let mut updated = (**type_def).clone();
-                updated.set_kinds(stored);
+                let TypeDefKind::Domain { stored: slot, .. } = &mut updated.kind else {
+                    unreachable!("only domains can have unresolved storage")
+                };
+                *slot = Some(stored);
                 self.type_registry.replace(key, Arc::new(updated));
             }
             waits_for = waiting;
@@ -10138,8 +10086,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "kinds of type price were read before they were worked out")]
-    fn reading_the_kind_of_a_type_not_yet_worked_out_panics() {
+    fn enum_storage_is_known_before_registration() {
         let body = ast::CreateTypeBody::Enum {
             labels: std::vec![ast::EnumLabel {
                 label: "cheap".to_string(),
@@ -10155,7 +10102,13 @@ mod tests {
             String::new(),
         )
         .unwrap();
-        price.stored_type();
+        assert_eq!(price.stored_type(), BuiltinType::Integer);
+    }
+
+    #[test]
+    #[should_panic(expected = "storage of domain price was read before its base type was resolved")]
+    fn reading_the_storage_of_an_unresolved_domain_panics() {
+        TypeDef::from_domain("price", "amount", false, &[], None, String::new()).stored_type();
     }
 
     #[test]

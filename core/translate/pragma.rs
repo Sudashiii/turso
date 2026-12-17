@@ -1933,19 +1933,8 @@ fn query_pragma(
                             None => program.emit_null(base_reg + 2 + i, None),
                         }
                     }
-                    if type_def.operators().is_empty() {
-                        program.emit_null(base_reg + 5, None);
-                    } else {
-                        let ops: Vec<String> = type_def
-                            .operators()
-                            .iter()
-                            .map(|op| match &op.func_name {
-                                Some(f) => format!("'{}' {}", op.op, f),
-                                None => format!("'{}'", op.op),
-                            })
-                            .collect();
-                        program.emit_string8(ops.join(", "), base_reg + 5);
-                    }
+                    // Keep the operators column for callers of the pragma.
+                    program.emit_null(base_reg + 5, None);
                     program.emit_result_row(base_reg, 6);
                 }
             }

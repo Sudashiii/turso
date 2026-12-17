@@ -1,9 +1,10 @@
 //! PostgreSQL's varchar.
 
 use super::{type_param, FormatName, TypeCodec};
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, Type};
-use turso_core::Value;
+use turso_core::types::{Order, Type};
+use turso_core::{Connection, Result, Value};
 
 /// Text of at most `maxlen` characters. A column declared `varchar`, without
 /// a length, has no limit.
@@ -11,6 +12,10 @@ use turso_core::Value;
 pub struct Varchar;
 
 impl TypeCodec for Varchar {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        Ok(Value::build_text(text.to_string()))
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Length("character varying")
     }
@@ -31,10 +36,6 @@ impl Type for Varchar {
 
     fn base(&self) -> &str {
         "text"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| Ok(Value::build_text(text.to_string())))
     }
 
     fn params_optional(&self) -> bool {

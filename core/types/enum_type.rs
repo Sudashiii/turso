@@ -3,8 +3,8 @@
 
 use super::TextOutput;
 use crate::ast;
+use crate::sync::Arc;
 use crate::{LimboError, Numeric, Result, Value};
-use std::sync::Arc;
 
 /// A label of an enum type and the integer a column stores for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,8 +179,7 @@ pub(crate) fn enum_encode(type_name: &str, values: &[EnumValue]) -> ast::Expr {
 }
 
 /// The OUTPUT of an enum type: the label of an id.
-pub(crate) fn enum_output(values: &[EnumValue]) -> TextOutput {
-    let values: Arc<[EnumValue]> = values.into();
+pub(crate) fn enum_output(values: Arc<[EnumValue]>) -> TextOutput {
     TextOutput::new(move |value| {
         let label = match value {
             Value::Numeric(Numeric::Integer(id)) => values
@@ -238,16 +237,19 @@ mod tests {
 
     #[test]
     fn an_enum_output_writes_the_label_of_an_id() {
-        let output = enum_output(&std::vec![
-            EnumValue {
-                id: 30,
-                label: "sad".to_string(),
-            },
-            EnumValue {
-                id: 10,
-                label: "ok".to_string(),
-            },
-        ]);
+        let output = enum_output(
+            std::vec![
+                EnumValue {
+                    id: 30,
+                    label: "sad".to_string(),
+                },
+                EnumValue {
+                    id: 10,
+                    label: "ok".to_string(),
+                },
+            ]
+            .into(),
+        );
         assert_eq!(output.write(&Value::from_i64(10)).unwrap(), "ok");
         assert_eq!(output.write(&Value::from_i64(30)).unwrap(), "sad");
         assert!(output.write(&Value::from_i64(20)).is_err());

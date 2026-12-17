@@ -975,8 +975,8 @@ fn pg_bytes_to_value(
         ))))
     })?;
 
-    if let Some(read) = type_input(i64::from(pg_type.oid())) {
-        return read(connection, text).map_err(|error| pg_error(error.into()));
+    if let Some(value) = type_input(i64::from(pg_type.oid()), connection, text) {
+        return value.map_err(|error| pg_error(error.into()));
     }
 
     match *pg_type {

@@ -8,7 +8,7 @@ use super::emitter::Resolver;
 use super::expr::expr_dialect_type;
 use super::expr::expr_type::{type_of, BuiltinType, ExprType, TypeEnv};
 use super::plan::{ResultSetColumn, TableReferences};
-use crate::schema::{Schema, Table};
+use crate::schema::{Schema, Table, TypeDefKind};
 use crate::statement::{ColumnTypeInfo, ColumnTypeKind};
 
 pub(crate) fn result_column_types(
@@ -136,10 +136,7 @@ fn expression_type(ty: &ExprType, schema: &Schema) -> Option<ColumnTypeInfo> {
     })
 }
 
-/// The stored primitive and kind of a type name. STRUCT and UNION are tagged on
-/// `TypeDefKind`, DOMAIN on `TypeDef.is_domain`, and anything else registered
-/// through CREATE TYPE is a Custom. A name that isn't in the type registry is a
-/// Builtin.
+/// The public API reports dialect built-ins and enums as custom types.
 fn custom_type_info(
     type_name: &str,
     is_strict: bool,
@@ -148,15 +145,11 @@ fn custom_type_info(
     let Some(resolved) = schema.resolve_type(type_name, is_strict).ok().flatten() else {
         return (None, ColumnTypeKind::Builtin);
     };
-    let leaf = resolved.leaf();
-    let kind = if leaf.is_struct() {
-        ColumnTypeKind::Struct
-    } else if leaf.is_union() {
-        ColumnTypeKind::Union
-    } else if leaf.is_domain {
-        ColumnTypeKind::Domain
-    } else {
-        ColumnTypeKind::Custom
+    let kind = match &resolved.leaf().kind {
+        TypeDefKind::Struct(_) => ColumnTypeKind::Struct,
+        TypeDefKind::Union(_) => ColumnTypeKind::Union,
+        TypeDefKind::Domain { .. } => ColumnTypeKind::Domain,
+        TypeDefKind::Builtin { .. } | TypeDefKind::Enum { .. } => ColumnTypeKind::Custom,
     };
     (Some(resolved.primitive.to_uppercase()), kind)
 }

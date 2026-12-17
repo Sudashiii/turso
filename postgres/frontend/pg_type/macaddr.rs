@@ -2,9 +2,10 @@
 
 use super::{is_c_space, FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, TextOutput, Type};
-use turso_core::{Result, Value};
+use turso_core::types::{Order, TextOutput, Type};
+use turso_core::{Connection, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION,
     SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
@@ -47,14 +48,6 @@ impl Type for MacAddress {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        let input: TextInput = match self {
-            MacAddress::Six => |_, text| macaddr_input(text),
-            MacAddress::Eight => |_, text| macaddr8_input(text),
-        };
-        Some(input)
-    }
-
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn(mac_address_output))
     }
@@ -65,6 +58,13 @@ impl Type for MacAddress {
 }
 
 impl TypeCodec for MacAddress {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        match self {
+            Self::Six => macaddr_input(text),
+            Self::Eight => macaddr8_input(text),
+        }
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(self.type_name())
     }
@@ -426,11 +426,12 @@ mod tests {
 
     #[test]
     fn input_reads_the_bytes_of_an_address() {
-        let read = MacAddress::Six.input().unwrap();
         let six = Value::from_slice(&[0x08, 0x00, 0x2b, 0x01, 0x02, 0x03]).unwrap();
-        assert_eq!(read(None, "08002b010203").unwrap(), six);
-        assert!(read(None, "08:00:2b:ff:fe:01:02:03").is_err());
-        assert!(read(None, "5").is_err());
+        assert_eq!(MacAddress::Six.input(None, "08002b010203").unwrap(), six);
+        assert!(MacAddress::Six
+            .input(None, "08:00:2b:ff:fe:01:02:03")
+            .is_err());
+        assert!(MacAddress::Six.input(None, "5").is_err());
     }
 
     #[test]

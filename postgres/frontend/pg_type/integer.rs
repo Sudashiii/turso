@@ -3,12 +3,13 @@
 
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::schema::{
     OperatorArg, OperatorSignature, RangeOffsets, BINARY_OPERATORS, PREFIX_OPERATORS,
 };
-use turso_core::types::{Conversion, Order, TextInput, Type};
-use turso_core::{Numeric, Result, Value};
+use turso_core::types::{Conversion, Order, Type};
+use turso_core::{Connection, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_INVALID_TEXT_REPRESENTATION, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
 };
@@ -250,14 +251,6 @@ impl Type for IntegerType {
         }
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(match self {
-            IntegerType::Int2 => |_, text| IntegerType::Int2.parse(text).map(Value::from_i64),
-            IntegerType::Int4 => |_, text| IntegerType::Int4.parse(text).map(Value::from_i64),
-            IntegerType::Int8 => |_, text| IntegerType::Int8.parse(text).map(Value::from_i64),
-        })
-    }
-
     fn cast(&self) -> Option<Conversion> {
         Some(Conversion::Function(match self {
             IntegerType::Int2 => int2_cast,
@@ -319,6 +312,10 @@ fn int8_cast(value: &Value, _params: &[Value]) -> Result<Value> {
 }
 
 impl TypeCodec for IntegerType {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        self.parse(text).map(Value::from_i64)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(match self {
             IntegerType::Int2 => "smallint",

@@ -3,10 +3,11 @@
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use crate::functions::{float4_text, float8_text};
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::schema::{OperatorArg, OperatorSignature};
-use turso_core::types::{Conversion, Order, TextInput, TextOutput, Type};
-use turso_core::{LimboError, Numeric, Result, Value};
+use turso_core::types::{Conversion, Order, TextOutput, Type};
+use turso_core::{Connection, LimboError, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION,
     SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE,
@@ -33,10 +34,6 @@ impl Type for Float8 {
 
     fn base(&self) -> &str {
         "real"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| parse_float_text(text, Precision::Double).map(Value::from_f64))
     }
 
     fn output(&self) -> Option<TextOutput> {
@@ -71,10 +68,6 @@ impl Type for Float4 {
 
     fn base(&self) -> &str {
         "real"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| parse_float_text(text, Precision::Single).map(Value::from_f64))
     }
 
     fn output(&self) -> Option<TextOutput> {
@@ -387,12 +380,20 @@ fn out_of_range(message: &str) -> LimboError {
 }
 
 impl TypeCodec for Float8 {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        parse_float_text(text, Precision::Double).map(Value::from_f64)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("double precision")
     }
 }
 
 impl TypeCodec for Float4 {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        parse_float_text(text, Precision::Single).map(Value::from_f64)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("real")
     }
@@ -467,7 +468,7 @@ mod tests {
             (700, Precision::Single, f64::from(0.1_f32)),
             (701, Precision::Double, 0.1_f64),
         ] {
-            let input = crate::pg_type::type_input(oid).expect("a float type has an INPUT");
+            let ty = crate::pg_type::codec_by_oid(oid).expect("a float type has an INPUT");
             for (text, expected) in [
                 (" 0.1 ", tenth),
                 ("-0", -0.0),
@@ -475,7 +476,7 @@ mod tests {
                 ("-inf", f64::NEG_INFINITY),
                 ("NaN", f64::NAN),
             ] {
-                let value = input(None, text).unwrap();
+                let value = ty.input(None, text).unwrap();
                 let Value::Numeric(Numeric::Float(number)) = &value else {
                     panic!("INPUT must return a number: {value:?}");
                 };
@@ -504,9 +505,9 @@ mod tests {
             (700, "real", "1e39", "1e-46"),
             (701, "double precision", "1e400", "1e-400"),
         ] {
-            let input = crate::pg_type::type_input(oid).expect("a float type has an INPUT");
+            let ty = crate::pg_type::codec_by_oid(oid).expect("a float type has an INPUT");
             for text in ["", "abc", "1 2"] {
-                let error = crate::Error::from(input(None, text).unwrap_err());
+                let error = crate::Error::from(ty.input(None, text).unwrap_err());
                 assert_eq!(error.sqlstate, SQLSTATE_INVALID_TEXT_REPRESENTATION);
                 assert_eq!(
                     error.message,
@@ -514,7 +515,7 @@ mod tests {
                 );
             }
             for text in [overflow, underflow] {
-                let error = crate::Error::from(input(None, text).unwrap_err());
+                let error = crate::Error::from(ty.input(None, text).unwrap_err());
                 assert_eq!(error.sqlstate, SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE);
                 assert_eq!(
                     error.message,

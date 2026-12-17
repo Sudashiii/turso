@@ -1,9 +1,10 @@
 //! PostgreSQL's name type.
 
 use super::{FormatName, TypeCodec};
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, Subscript, TextInput, Type};
-use turso_core::{Result, Value};
+use turso_core::types::{Order, Subscript, Type};
+use turso_core::{Connection, Result, Value};
 use turso_pg_parser::translator::clip_to_identifier_length;
 
 /// The highest subscript of a name: its longest length in bytes.
@@ -32,10 +33,6 @@ impl Type for Name {
 
     fn distinct_storage(&self) -> bool {
         true
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| name_input(text))
     }
 
     fn subscript(&self) -> Option<Subscript> {
@@ -74,6 +71,10 @@ fn name_subscript(name: &str, subscript: i64) -> Option<String> {
 }
 
 impl TypeCodec for Name {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        name_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("name")
     }

@@ -9,10 +9,11 @@ use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::type_ordering::{OrderingDef, TypeOrdering};
-use turso_core::types::{Order, TextInput, TextOutput, TextOutputFn, Type};
-use turso_core::{Result, Value, ValueRef};
+use turso_core::types::{Order, TextOutput, TextOutputFn, Type};
+use turso_core::{Connection, Result, Value, ValueRef};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_BINARY_REPRESENTATION,
     SQLSTATE_INVALID_TEXT_REPRESENTATION,
@@ -59,14 +60,6 @@ impl Type for Network {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        let input: TextInput = match self {
-            Network::Inet => |_, text| network_in(text, false),
-            Network::Cidr => |_, text| network_in(text, true),
-        };
-        Some(input)
-    }
-
     fn output(&self) -> Option<TextOutput> {
         let output: TextOutputFn = match self {
             Network::Inet => |value| network_output(value, false),
@@ -81,6 +74,10 @@ impl Type for Network {
 }
 
 impl TypeCodec for Network {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        network_in(text, matches!(self, Self::Cidr))
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(self.type_name())
     }
@@ -1178,7 +1175,7 @@ mod tests {
     use super::*;
 
     fn stored(kind: Network, text: &str) -> Vec<u8> {
-        match kind.input().unwrap()(None, text).unwrap() {
+        match kind.input(None, text).unwrap() {
             Value::Blob(stored) => stored.to_vec(),
             other => panic!("expected a blob, got {other:?}"),
         }

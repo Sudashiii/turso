@@ -40,10 +40,7 @@ impl ScalarCall for Input {
 
     fn step(&mut self, context: &ScalarFuncContext<'_>, args: &[Register]) -> IOResultOr<Value> {
         let value = match args[0].get_value() {
-            Value::Text(text) => {
-                let read = self.0.input().expect("a supported type has input");
-                read(Some(context.connection), text.as_str())?
-            }
+            Value::Text(text) => self.0.input(Some(context.connection), text.as_str())?,
             // A parameter can already hold a stored value or NULL.
             value => value.clone(),
         };

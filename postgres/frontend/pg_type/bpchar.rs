@@ -3,10 +3,11 @@
 use super::{type_param, FormatName, TypeCodec};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::type_ordering::{OrderingDef, TypeOrdering};
-use turso_core::types::{Order, TextInput, Type};
-use turso_core::{Value, ValueRef};
+use turso_core::types::{Order, Type};
+use turso_core::{Connection, Result, Value, ValueRef};
 
 /// Text that is padded with spaces to `maxlen` characters. A column declared
 /// `bpchar`, without a length, has no limit and no padding.
@@ -14,6 +15,10 @@ use turso_core::{Value, ValueRef};
 pub struct BpChar;
 
 impl TypeCodec for BpChar {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        Ok(Value::build_text(text.to_string()))
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::BpChar
     }
@@ -34,10 +39,6 @@ impl Type for BpChar {
 
     fn base(&self) -> &str {
         "text"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| Ok(Value::build_text(text.to_string())))
     }
 
     fn params_optional(&self) -> bool {

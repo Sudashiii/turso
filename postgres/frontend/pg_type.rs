@@ -100,8 +100,8 @@ fn is_c_space(byte: u8) -> bool {
 use crate::error::sqlstate_error;
 use std::sync::Arc;
 use turso_core::schema::SchemaBuilder;
-use turso_core::types::{Order, TextInput, Type};
-use turso_core::{Connection, LimboError, Result};
+use turso_core::types::{Order, Type};
+use turso_core::{Connection, LimboError, Result, Value};
 use turso_pg_catalog::{PgProc, PgType, PG_TYPE};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_FEATURE_NOT_SUPPORTED, SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_SYNTAX_ERROR,
@@ -155,6 +155,9 @@ fn type_param(name: &str, ty: &str) -> turso_core::ast::TypeParam {
 
 /// Engine operations for values of a catalog type.
 pub(crate) trait TypeCodec: Type {
+    /// Read text as a stored value. Types that resolve database objects need a connection.
+    fn input(&self, connection: Option<&Arc<Connection>>, text: &str) -> Result<Value>;
+
     fn format_name(&self) -> FormatName;
 
     /// The type modifier that the modifiers written after the name of the type
@@ -281,9 +284,18 @@ pub(crate) fn with_catalog_types(mut builder: SchemaBuilder) -> Result<SchemaBui
     Ok(builder)
 }
 
-/// The implementation of the input function of a built-in type.
-pub fn type_input(oid: i64) -> Option<TextInput> {
-    codec(built_in_type(oid)?)?.input()
+/// Read a text parameter with the input function of its catalog type.
+/// Return None when the frontend has no scalar implementation for the type.
+pub fn type_input(
+    oid: i64,
+    connection: Option<&Arc<Connection>>,
+    text: &str,
+) -> Option<Result<Value>> {
+    Some(codec_by_oid(oid)?.input(connection, text))
+}
+
+pub(crate) fn codec_by_oid(oid: i64) -> Option<&'static dyn TypeCodec> {
+    codec(built_in_type(oid)?)
 }
 
 pub(crate) fn codec(row: &PgType) -> Option<&'static dyn TypeCodec> {
@@ -336,14 +348,10 @@ pub(crate) fn implementation(
     })
 }
 
-/// The INPUT of the built-in type that a column declared as `declared_type`
-/// has, when the type does not store its values as text. None for a type
-/// that stores text, such as `name`, and for a name of no built-in type.
-pub(crate) fn input_of_type_that_stores_no_text(declared_type: &str) -> Option<TextInput> {
-    let ty = built_in_type(crate::catalog::pg_type_oid(declared_type)?)?;
-    (!codec(ty)?.base().eq_ignore_ascii_case("text"))
-        .then(|| type_input(ty.oid.into()))
-        .flatten()
+/// Catalog rows already hold text in its stored form. Other columns need input.
+pub(crate) fn non_text_codec(declared_type: &str) -> Option<&'static dyn TypeCodec> {
+    let ty = codec_by_oid(crate::catalog::pg_type_oid(declared_type)?)?;
+    (!ty.base().eq_ignore_ascii_case("text")).then_some(ty)
 }
 
 /// A type name as PostgreSQL reads it from text.
@@ -523,14 +531,13 @@ mod tests {
         let record = turso_pg_catalog::PgType::by_oid(2249).unwrap();
         let row = turso_pg_catalog::PgType::by_oid(71).unwrap();
         assert_eq!(row.typinput, record.typinput);
-        assert!(type_input(row.oid.into()).is_none());
+        assert!(type_input(row.oid.into(), None, "").is_none());
     }
 
     #[test]
-    fn built_in_values_use_catalog_input_without_an_encoder() {
+    fn built_in_values_have_no_storage_encoder() {
         for row in &PG_TYPE {
             let Some(ty) = codec(row) else { continue };
-            assert!(type_input(row.oid.into()).is_some(), "{}", row.typname);
             assert!(ty.encode().is_none(), "{}", row.typname);
         }
     }
@@ -543,13 +550,7 @@ mod tests {
             assert_eq!(cast.name(), row.typname);
             let proc = PgProc::by_oid(row.typinput).unwrap();
             assert_eq!(proc.prorettype, row.oid, "{}", row.typname);
-            match (ty.input(), type_input(row.oid.into())) {
-                (Some(expected), Some(input)) => {
-                    assert!(std::ptr::fn_addr_eq(input, expected), "{}", row.typname)
-                }
-                (None, None) => (),
-                _ => panic!("input mismatch for {}", row.typname),
-            }
+            assert_eq!(codec_by_oid(row.oid.into()).unwrap().name(), ty.name());
         }
     }
 }

@@ -3,9 +3,10 @@
 use super::integer::{integer_text_out_of_range, read_integer_text, IntegerSpelling};
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Conversion, Order, TextInput, Type};
-use turso_core::{Numeric, Result, Value};
+use turso_core::types::{Conversion, Order, Type};
+use turso_core::{Connection, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::SQLSTATE_NUMERIC_VALUE_OUT_OF_RANGE;
 
 /// PostgreSQL's oid: a number from 0 to 4294967295, stored as that integer.
@@ -26,10 +27,6 @@ impl Type for Oid {
 
     fn base(&self) -> &str {
         "integer"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| oid_input(text))
     }
 
     fn coerce(&self) -> Option<Conversion> {
@@ -73,6 +70,10 @@ pub(crate) fn check_oid_range(value: &Value) -> Result<Value> {
 }
 
 impl TypeCodec for Oid {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        oid_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("oid")
     }

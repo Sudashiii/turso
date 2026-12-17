@@ -191,7 +191,7 @@ fn cannot_cast(source: String, target: String, context: CastContext) -> LimboErr
 /// schema.
 pub(crate) fn type_in_message(ty: &TypeRef) -> String {
     let element = match &ty.identity {
-        TypeIdentity::Registered(type_def) if !type_def.is_builtin => {
+        TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
             turso_pg_parser::quote_identifier(type_def.display_name())
         }
         _ => crate::catalog::pg_type_oid(ty.name())
@@ -314,7 +314,7 @@ fn type_without_boolean_cast(source: &CastSource) -> Option<String> {
     };
     // FIXME(pg-catalog): pg_cast has no cast to boolean from an array or an enum. Its casts to boolean are only from integer and jsonb, and both casts are explicit. The engine casts arrays and enums by its own rules, so this code hand-codes that pg_cast has no such row. Array and enum types in pg_type, with their pg_cast rows, let `table_cast` decide these casts.
     let name = match &ty.identity {
-        TypeIdentity::Registered(type_def) if !type_def.is_builtin => {
+        TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
             type_def.display_name().to_string()
         }
         _ if ty.array_dimensions > 0 => crate::catalog::pg_type_oid(ty.name())
@@ -336,8 +336,7 @@ fn type_without_boolean_cast(source: &CastSource) -> Option<String> {
 /// function fails.
 fn check_condition_constant(construct: &str, quoted: &str) -> Result<()> {
     let text = crate::deparse::unquote(quoted).expect("a string literal is quoted");
-    let read = crate::pg_type::type_input(Bool.oid()).expect("boolean has an INPUT");
-    read(None, &text)?;
+    crate::pg_type::type_input(Bool.oid(), None, &text).expect("boolean has an INPUT")?;
     // FIXME(pg-catalog): PostgreSQL gives the type boolean to a string constant that is a condition, or an argument of NOT, AND or OR, so `CHECK ('t')` is true. The engine reads the constant as text, and for the engine the text 't' is false. An expression tree that carries PostgreSQL types gives the constant its type and removes this error.
     Err(sqlstate_error_with_hint(
         SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -573,7 +572,9 @@ fn cast_rule(ty: &TypeRef, place: NamePlace) -> Result<CastRule> {
         // CAST, an assignment, a column DEFAULT and the DEFAULT of a domain the
         // type a domain is based on. pg_type rows for these types, with typtype
         // and typbasetype, let this lookup decide them.
-        TypeIdentity::Registered(type_def) if !type_def.is_builtin => return Ok(CastRule::Engine),
+        TypeIdentity::Registered(type_def) if !type_def.is_builtin() => {
+            return Ok(CastRule::Engine)
+        }
         TypeIdentity::Registered(type_def) => (
             CastType::from_name(type_def.stored_name()),
             type_def.stored_name().to_ascii_lowercase(),

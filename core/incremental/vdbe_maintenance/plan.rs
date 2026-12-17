@@ -1057,7 +1057,7 @@ fn refuse_custom_types_in_select(plan: &SelectPlan, schema: &crate::schema::Sche
     let is_custom = |type_name: &str, is_strict: bool| {
         schema
             .get_type_def(type_name, is_strict)
-            .is_some_and(|type_def| !type_def.is_builtin)
+            .is_some_and(|type_def| !type_def.is_builtin())
     };
     for table in plan.table_references.joined_tables() {
         match &table.table {

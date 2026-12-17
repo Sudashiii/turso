@@ -1179,7 +1179,7 @@ fn emit_custom_type_cast(
     // of the PostgreSQL frontend gives true for every nonzero integer in a
     // CAST. Its conversion runs before the type stores the value. A CAST to
     // a domain runs the conversion of the type the domain is based on.
-    let is_domain = chain[0].is_domain;
+    let is_domain = chain[0].is_domain();
     for type_def in chain {
         if let Some(cast) = type_def.cast() {
             emit_conversion_with_params(
@@ -1250,7 +1250,7 @@ pub(crate) fn is_sqlite_cast_to(type_def: &TypeDef, type_name: &ast::Type) -> bo
         None => 0,
     };
     let user_param_count = type_def.user_params().count();
-    !type_def.is_domain
+    !type_def.is_domain()
         && user_param_count != 0
         && type_arg_count != user_param_count
         && !(type_arg_count == 0 && type_def.params_optional)

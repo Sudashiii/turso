@@ -2,9 +2,10 @@
 
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, Type};
-use turso_core::{LimboError, Result, Value};
+use turso_core::types::{Order, Type};
+use turso_core::{Connection, LimboError, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_INVALID_PARAMETER_VALUE, SQLSTATE_INVALID_TEXT_REPRESENTATION,
 };
@@ -30,10 +31,6 @@ impl Type for Bytea {
         "blob"
     }
 
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| bytea_input(text))
-    }
-
     fn order(&self) -> Order {
         Order::Stored
     }
@@ -56,6 +53,10 @@ fn bytea_input(text: &str) -> Result<Value> {
 }
 
 impl TypeCodec for Bytea {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        bytea_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("bytea")
     }
@@ -139,7 +140,7 @@ fn invalid_escape_format() -> LimboError {
 #[cfg(test)]
 mod tests {
     use super::bytea_input;
-    use turso_core::Value;
+    use turso_core::{Result, Value};
 
     fn read(text: &str) -> Result<Vec<u8>, String> {
         match bytea_input(text) {

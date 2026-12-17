@@ -12,8 +12,8 @@ use crate::catalog::regclass_text;
 use crate::error::sqlstate_error;
 use crate::functions::{float4_text, float8_text, float_numeric_text, format_type};
 use crate::pg_type::{
-    bytea_to_int, char_from_int4, char_text, char_to_int4, check_oid_range, convert_float,
-    int_to_bytea, name_input, type_input, IntegerType, NumericType,
+    bytea_to_int, char_from_int4, char_text, char_to_int4, check_oid_range, codec_by_oid,
+    convert_float, int_to_bytea, name_input, IntegerType,
 };
 use crate::pg_type::{
     date_out_of_range, date_text, date_to_timestamp, inet_to_cidr, interval_text, interval_to_time,
@@ -24,7 +24,6 @@ use crate::pg_type::{
 use crate::text::encode_bytea;
 use std::sync::Arc;
 use turso_core::dialect::CastContext;
-use turso_core::types::Type;
 use turso_core::{
     numeric_function, stored_numeric_from_text, stored_numeric_text, Connection, LimboError,
     Numeric, NumericFunction, Result, Value,
@@ -422,16 +421,16 @@ pub(crate) fn convert(
         }
         _ => value,
     };
-    if let (Value::Text(text), true, Some(read)) =
-        (value, source.is_string(), type_input(target.oid()))
+    if let (Value::Text(text), true, Some(ty)) =
+        (value, source.is_string(), codec_by_oid(target.oid()))
     {
-        return read(Some(connection), text.as_str());
+        return ty.input(Some(connection), text.as_str());
     }
     if let (Value::Numeric(number), true, Date | Time | Timestamp | TimestampTz) =
         (value, source.is_string(), target)
     {
-        let read = type_input(target.oid()).expect("a date or time type has an INPUT");
-        return read(Some(connection), &Value::Numeric(*number).to_string());
+        let ty = codec_by_oid(target.oid()).expect("a date or time type has an INPUT");
+        return ty.input(Some(connection), &Value::Numeric(*number).to_string());
     }
     if let (Bytea, Some(target)) = (source, target.integer_type()) {
         return from_bytea(value, target);
@@ -443,8 +442,8 @@ pub(crate) fn convert(
         return from_jsonb(connection, value, target);
     }
     if let (Value::Text(text), Json, Jsonb) = (value, source, target) {
-        let read = type_input(target.oid()).expect("jsonb has an INPUT");
-        return read(Some(connection), text.as_str());
+        let ty = codec_by_oid(target.oid()).expect("jsonb has an INPUT");
+        return ty.input(Some(connection), text.as_str());
     }
     if let Some(converted) = between_date_and_timestamps(value, source, target) {
         return converted;
@@ -615,8 +614,8 @@ fn to_integer(value: &Value, source: CastType, target: CastType) -> Result<Value
         // The server reads the text of a parameter with no type as a float
         // when it looks like one. As text it is not an integer.
         (Value::Numeric(Numeric::Float(f)), CastType::Text) => {
-            let read = type_input(target.oid()).expect("an integer type has an INPUT");
-            return read(None, &format!("{:?}", f64::from(*f)));
+            let ty = codec_by_oid(target.oid()).expect("an integer type has an INPUT");
+            return ty.input(None, &format!("{:?}", f64::from(*f)));
         }
         (Value::Numeric(Numeric::Float(f)), CastType::Numeric) => {
             float_to_i64(f64::from(*f).round(), target)?
@@ -672,8 +671,8 @@ fn to_float(value: &Value, source: CastType, target: CastType) -> Result<Value> 
     let number = match value {
         Value::Numeric(number) => *number,
         Value::Text(text) if source == CastType::Numeric => {
-            let read = type_input(target.oid()).expect("a float type has an INPUT");
-            match read(None, text.as_str())? {
+            let ty = codec_by_oid(target.oid()).expect("a float type has an INPUT");
+            match ty.input(None, text.as_str())? {
                 Value::Numeric(number) => number,
                 other => return Ok(other),
             }
@@ -704,8 +703,9 @@ fn to_numeric(value: &Value, source: CastType) -> Result<Value> {
         (Value::Text(text), _) => text.as_str().to_string(),
         _ => return Ok(value.clone()),
     };
-    let input = Type::input(&NumericType).expect("numeric reads text");
-    input(None, &text)
+    codec_by_oid(CastType::Numeric.oid())
+        .expect("numeric reads text")
+        .input(None, &text)
 }
 
 /// The integer that the numeric `text` rounds to, half away from zero, as

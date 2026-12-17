@@ -7,7 +7,7 @@ use crate::namespace::acl::{
     role_has_schema_privileges, schema_named, schema_of_oid, SchemaPrivilegeQuery,
 };
 use crate::pg_type::StoredInterval;
-use crate::pg_type::{char_text, lookup_type_name, regtype_text, type_input};
+use crate::pg_type::{char_text, lookup_type_name, regtype_text};
 use crate::settings::{find_parameter, Parameter, SettingScope};
 use std::collections::HashSet;
 use std::fmt;
@@ -2929,7 +2929,7 @@ pub(crate) fn validate_pg_input(
     type_name: &str,
 ) -> Result<Option<InputError>> {
     let ty = lookup_type_name(conn, type_name)?;
-    // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal (see `Type::input`).
+    // FIXME(pg-catalog): The text of an array, of an enum or a domain, and of a row type is not checked, because none of them has an INPUT. An INPUT for each type made by CREATE TYPE and for arrays replaces this refusal.
     let oid = ty.element_oid;
     let builtin = turso_pg_catalog::PgType::by_oid(oid as u32);
     let implementation = builtin.and_then(crate::pg_type::implementation);
@@ -2955,8 +2955,7 @@ pub(crate) fn validate_pg_input(
         return Err(not_supported());
     }
     let (target, codec) = implementation.ok_or_else(not_supported)?;
-    let read = codec.input().expect("a supported type has input");
-    let value = read(Some(conn), input);
+    let value = codec.input(Some(conn), input);
     let Some(typmod) = ty.typmod else {
         return Ok(input_error_of(value));
     };
@@ -2972,9 +2971,8 @@ pub(crate) fn validate_pg_input(
 /// has no connection, so only a type that does not look at the database is
 /// read by its INPUT.
 pub(crate) fn built_in_input_error(typname: &str, text: &str) -> Option<InputError> {
-    let read = turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, typname)
-        .and_then(|row| type_input(i64::from(row.oid)));
-    input_error_of(read?(None, text))
+    let row = turso_pg_catalog::PgType::by_name(crate::procs::PG_CATALOG, typname)?;
+    input_error_of(crate::pg_type::codec(row)?.input(None, text))
 }
 
 fn input_error_of(read: Result<Value>) -> Option<InputError> {

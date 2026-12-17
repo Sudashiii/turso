@@ -1,13 +1,14 @@
 //! PostgreSQL's numeric.
 
 use super::{type_param, FormatName, TypeCodec};
+use std::sync::Arc;
 use turso_core::ast;
 use turso_core::schema::{OperatorArg, OperatorSignature, RangeOffsets};
 use turso_core::type_ordering::TypeOrdering;
-use turso_core::types::{Order, TextInput, TextOutput, Type};
+use turso_core::types::{Order, TextOutput, Type};
 use turso_core::{
     fit_stored_numeric, format_numeric_text, numeric_typmod_error, stored_numeric_from_text,
-    stored_numeric_text, LimboError, Numeric, Result, Value,
+    stored_numeric_text, Connection, LimboError, Numeric, Result, Value,
 };
 
 /// An exact decimal number. `numeric(precision, scale)` limits the digits; a
@@ -17,6 +18,10 @@ use turso_core::{
 pub struct NumericType;
 
 impl TypeCodec for NumericType {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        stored_numeric_from_text(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Numeric
     }
@@ -56,10 +61,6 @@ impl Type for NumericType {
 
     fn base(&self) -> &str {
         "blob"
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| stored_numeric_from_text(text))
     }
 
     fn output(&self) -> Option<TextOutput> {

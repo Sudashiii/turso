@@ -39,7 +39,7 @@ use input::{DateTimeError, Decoded};
 pub(crate) use operators::{register_date_operator_functions, DateOperator};
 use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, TextOutput, TextOutputFn, Type};
+use turso_core::types::{Order, TextOutput, TextOutputFn, Type};
 use turso_core::{Connection, LimboError, Numeric, Result, Value};
 use turso_pg_parser::sqlstate::{
     SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_DATETIME_FIELD_OVERFLOW, SQLSTATE_FEATURE_NOT_SUPPORTED,
@@ -109,20 +109,6 @@ impl Type for DateTime {
         true
     }
 
-    fn input(&self) -> Option<TextInput> {
-        let input: TextInput = match self {
-            DateTime::Date => date_input,
-            DateTime::Time => time_input,
-            DateTime::Timestamp => {
-                |connection, text| timestamp_value(connection, text, DateTime::Timestamp)
-            }
-            DateTime::TimestampTz => {
-                |connection, text| timestamp_value(connection, text, DateTime::TimestampTz)
-            }
-        };
-        Some(input)
-    }
-
     fn output(&self) -> Option<TextOutput> {
         Some(TextOutput::from_fn((*self).output()))
     }
@@ -133,6 +119,14 @@ impl Type for DateTime {
 }
 
 impl TypeCodec for DateTime {
+    fn input(&self, connection: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        match self {
+            Self::Date => date_input(connection, text),
+            Self::Time => time_input(connection, text),
+            Self::Timestamp | Self::TimestampTz => timestamp_value(connection, text, *self),
+        }
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain(match self {
             DateTime::Date => "date",
@@ -379,7 +373,7 @@ mod tests {
     use super::*;
 
     fn stored(kind: DateTime, text: &str) -> Result<i64, String> {
-        match kind.input().unwrap()(None, text) {
+        match kind.input(None, text) {
             Ok(Value::Numeric(Numeric::Integer(stored))) => Ok(stored),
             Ok(other) => Err(format!("not a stored number: {other}")),
             Err(error) => Err(error.to_string()),
@@ -436,7 +430,7 @@ mod tests {
 
     #[test]
     fn text_that_is_not_a_time_fails_as_in_postgresql() {
-        let sqlstate = |text: &str| match DateTime::Time.input().unwrap()(None, text) {
+        let sqlstate = |text: &str| match DateTime::Time.input(None, text) {
             Err(turso_core::LimboError::Dialect(error)) => error.code,
             other => panic!("{text}: {other:?}"),
         };
@@ -505,7 +499,7 @@ mod tests {
 
     #[test]
     fn text_that_is_not_a_date_fails_as_in_postgresql() {
-        let sqlstate = |text: &str, kind: DateTime| match kind.input().unwrap()(None, text) {
+        let sqlstate = |text: &str, kind: DateTime| match kind.input(None, text) {
             Err(turso_core::LimboError::Dialect(error)) => error.code,
             other => panic!("{text}: {other:?}"),
         };

@@ -1194,7 +1194,7 @@ impl DialectChecks for PostgresDialect {
             && matches!(
                 &base_type.identity,
                 turso_core::dialect::TypeIdentity::Registered(type_def)
-                    if type_def.is_builtin && type_def.stored_name() == "json"
+                    if type_def.is_builtin() && type_def.stored_name() == "json"
             );
         if !is_json {
             return Ok(());
@@ -2799,7 +2799,7 @@ fn attribute_type_oid(
     is_strict: bool,
 ) -> i64 {
     let element = match schema.get_type_def(&column.ty_str, is_strict) {
-        Some(td) if !td.is_builtin => {
+        Some(td) if !td.is_builtin() => {
             type_catalog::by_key(schema, td.key()).expect("a user column type has a pg_type row")
         }
         _ => type_catalog::by_oid(schema, sqlite_type_to_pg_oid(&column.ty_str))

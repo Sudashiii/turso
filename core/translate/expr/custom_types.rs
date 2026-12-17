@@ -449,8 +449,11 @@ fn check_string_literal_against_blob_type(
 ) -> Result<()> {
     let stored_as_blob = matches!(
         &type_def.kind,
-        TypeDefKind::Custom {
-            kinds: Some(BuiltinType::Blob),
+        TypeDefKind::Builtin {
+            stored: BuiltinType::Blob,
+            ..
+        } | TypeDefKind::Domain {
+            stored: Some(BuiltinType::Blob),
             ..
         }
     );
@@ -739,7 +742,7 @@ pub(super) fn emit_domain_cast_constraints(
     }
 
     for td in &resolved.chain {
-        for (i, dc) in td.domain_checks.iter().enumerate() {
+        for (i, dc) in td.domain_checks().iter().enumerate() {
             let constraint_name = dc
                 .name
                 .clone()

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::casts::{convert, resolve, CastType, Resolution};
 use crate::error::not_supported;
-use crate::pg_type::type_input;
+use crate::pg_type::codec_by_oid;
 use std::sync::Arc;
 use turso_core::ast;
 use turso_core::dialect::{CastContext, CastDecision, CastSource, TypeIdentity, TypeRef};
@@ -140,7 +140,7 @@ fn reads_text_as_array(
     let name = array_name_of(element, target.array_dimensions);
     let call = match modifier_typmod(element, &target_element)? {
         Some((_, typmod)) => element_call(operand, &name, &name, typmod, context),
-        None if !element.is_string() && type_input(element.oid()).is_some() => {
+        None if !element.is_string() && codec_by_oid(element.oid()).is_some() => {
             conversion_call_by_name(operand, &name, &name)
         }
         None => return Ok(None),
@@ -259,7 +259,7 @@ fn no_cast(source: &TypeRef, target: &TypeRef, context: CastContext) -> LimboErr
 }
 
 fn is_domain(ty: &TypeRef) -> bool {
-    matches!(&ty.identity, TypeIdentity::Registered(type_def) if type_def.is_domain)
+    matches!(&ty.identity, TypeIdentity::Registered(type_def) if type_def.is_domain())
 }
 
 /// The name of `array` that its output function is looked up by: a type of

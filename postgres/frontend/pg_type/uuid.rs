@@ -2,9 +2,10 @@
 
 use super::{FormatName, TypeCodec};
 use crate::error::sqlstate_error;
+use std::sync::Arc;
 use turso_core::ast;
-use turso_core::types::{Order, TextInput, TextOutput, Type};
-use turso_core::{Result, Value};
+use turso_core::types::{Order, TextOutput, Type};
+use turso_core::{Connection, Result, Value};
 use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION};
 
 const UUID_LEN: usize = 16;
@@ -33,10 +34,6 @@ impl Type for Uuid {
 
     fn distinct_storage(&self) -> bool {
         true
-    }
-
-    fn input(&self) -> Option<TextInput> {
-        Some(|_, text| uuid_input(text))
     }
 
     fn output(&self) -> Option<TextOutput> {
@@ -147,6 +144,10 @@ fn uuid_to_string(uuid: &[u8; UUID_LEN]) -> String {
 }
 
 impl TypeCodec for Uuid {
+    fn input(&self, _: Option<&Arc<Connection>>, text: &str) -> Result<Value> {
+        uuid_input(text)
+    }
+
     fn format_name(&self) -> FormatName {
         FormatName::Plain("uuid")
     }

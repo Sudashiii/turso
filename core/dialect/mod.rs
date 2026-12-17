@@ -1267,7 +1267,7 @@ impl TypeRef {
         match &self.identity {
             TypeIdentity::Registered(type_def)
                 if self.array_dimensions == 0
-                    && !type_def.is_builtin
+                    && !type_def.is_builtin()
                     && type_def.enum_values().is_some() =>
             {
                 Some(type_def)
