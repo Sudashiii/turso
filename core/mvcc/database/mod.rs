@@ -3698,12 +3698,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition for CommitStat
                         self.check_index_for_conflicts(id, *end_ts, tx, mvcc_store)?;
                     }
                     if check_row_locks {
-                        mvcc_store.check_row_locks_on_written_chain(
-                            tx,
-                            id,
-                            &chain.read(),
-                            *end_ts,
-                        )?;
+                        mvcc_store.check_row_locks_on_written_chain(tx, id, chain, *end_ts)?;
                     }
                 }
                 mvcc_store.check_held_row_locks(tx, *end_ts)?;

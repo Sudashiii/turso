@@ -71,8 +71,9 @@ enum ChainWrite {
     Remove,
 }
 
-/// The writer of a `begin` or `end` field of a version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The writer of a `begin` or `end` field of a version, resolved through the
+/// state of the transaction when it was read.
+#[derive(Clone, Copy, Debug)]
 enum Writer {
     /// A transaction that has not committed, with its id.
     Uncommitted(TxID),
@@ -155,6 +156,9 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         turso_assert_eq!(tx.state, TransactionState::Active);
         if let Some(versions) = self.version_chain_of(&id) {
             if self.lock_conflicts_with_chain(tx, &versions.read(), mode, None) {
+                tracing::debug!(
+                    "lock_row: tx {tx_id} cannot lock {id:?} in {mode:?}: a committed writer removed it"
+                );
                 return Err(LimboError::RowLockConflict);
             }
         }
@@ -219,27 +223,37 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
                 continue;
             };
             if self.lock_conflicts_with_chain(tx, &versions.read(), lock.mode, Some(end_ts)) {
+                tracing::debug!(
+                    "check_held_row_locks: tx {} holds {:?} on {:?}, which a winning writer removed",
+                    tx.tx_id,
+                    lock.mode,
+                    lock.id
+                );
                 return Err(LimboError::RowLockConflict);
             }
         }
         Ok(())
     }
 
-    /// Checks a chain that a transaction committing with `end_ts` wrote against
-    /// the locks of other transactions on it.
+    /// Checks the chain `versions` of `id`, which a transaction committing with
+    /// `end_ts` wrote, against the locks of other transactions on it.
     pub(super) fn check_row_locks_on_written_chain(
         &self,
         tx: &Transaction<A>,
         id: &RowID,
-        versions: &[RowVersion],
+        versions: &RowVersions<A>,
         end_ts: u64,
     ) -> Result<()> {
         let Some(map_entry) = self.row_locks.get(id) else {
             return Ok(());
         };
-        let write = self.write_to_chain(versions, Writer::Uncommitted(tx.tx_id));
+        let write = chain_write_of(&versions.read(), TxTimestampOrID::TxID(tx.tx_id));
         let holders = map_entry.value().holders.lock();
         if holders.committed_holder_conflicts(write, tx.begin_ts) {
+            tracing::debug!(
+                "check_row_locks_on_written_chain: tx {} removed {id:?}, which a holder that committed after its snapshot locked",
+                tx.tx_id
+            );
             return Err(LimboError::RowLockConflict);
         }
         for &(holder_id, mode) in &holders.uncommitted {
@@ -247,6 +261,10 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
                 && mode.conflicts_with(write)
                 && self.other_tx_wins(tx, holder_id, end_ts)
             {
+                tracing::debug!(
+                    "check_row_locks_on_written_chain: tx {} removed {id:?}, which tx {holder_id} locked in {mode:?} and wins",
+                    tx.tx_id
+                );
                 return Err(LimboError::RowLockConflict);
             }
         }
@@ -267,8 +285,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             let Some(end) = version.end() else {
                 return false;
             };
-            let writer = self.writer_of(end);
-            let writer_wins = match writer {
+            let writer_wins = match self.writer_of(end) {
                 Writer::Uncommitted(writer_id) if writer_id == tx.tx_id => false,
                 Writer::Uncommitted(writer_id) => match end_ts {
                     Some(end_ts) => self.other_tx_wins(tx, writer_id, end_ts),
@@ -278,12 +295,13 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
                 },
                 Writer::Committed(commit_ts) => commit_ts > tx.begin_ts,
             };
-            writer_wins && mode.conflicts_with(self.write_to_chain(versions, writer))
+            writer_wins && mode.conflicts_with(chain_write_of(versions, end))
         })
     }
 
-    /// True if the transaction `other_id`, which has not committed when its
-    /// marker was read, wins over `tx`, which commits with `end_ts`.
+    /// True if the transaction `other_id`, which was not committed when the
+    /// caller found it as the writer of a version or as a lock holder, wins
+    /// over `tx`, which commits with `end_ts`.
     fn other_tx_wins(&self, tx: &Transaction<A>, other_id: TxID, end_ts: u64) -> bool {
         match lookup_tx_state(&self.txs, &self.finalized_tx_states, other_id) {
             Some(TransactionState::Committed(commit_ts)) => commit_ts > tx.begin_ts,
@@ -293,10 +311,15 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             // An active transaction sees `tx` when it validates.
             Some(TransactionState::Active) => false,
             Some(TransactionState::Aborted) | Some(TransactionState::Terminated) => false,
-            // Commit rewrites the markers of a transaction, and rollback removes
-            // them, before the transaction leaves `txs`. Assume the worst if that
-            // ever fails.
-            None => true,
+            // Commit rewrites the markers and the locks of a transaction, and
+            // rollback removes them, before the transaction leaves `txs`. Assume
+            // the worst if that ever fails.
+            None => {
+                tracing::debug!(
+                    "other_tx_wins: tx {other_id} is in neither txs nor finalized_tx_states; treating it as the winner"
+                );
+                true
+            }
         }
     }
 
@@ -309,24 +332,6 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
                     _ => Writer::Uncommitted(tx_id),
                 }
             }
-        }
-    }
-
-    /// What `writer` did to the chain `versions`: whether it left a version of
-    /// its own in it.
-    fn write_to_chain(&self, versions: &[RowVersion], writer: Writer) -> ChainWrite {
-        let left_a_version = versions.iter().any(|version| {
-            version
-                .begin()
-                .is_some_and(|begin| self.writer_of(begin) == writer)
-                && version
-                    .end()
-                    .is_none_or(|end| self.writer_of(end) != writer)
-        });
-        if left_a_version {
-            ChainWrite::Replace
-        } else {
-            ChainWrite::Remove
         }
     }
 
@@ -436,5 +441,23 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             last = Some(map_entry.key().clone());
         }
         None
+    }
+}
+
+/// What the writer whose marker is `writer` did to the chain `versions`:
+/// whether it left a version of its own in it.
+///
+/// It compares markers, not resolved states: the state of the writer can
+/// change from preparing to committed during a check. Commit rewrites all the
+/// markers of one writer in a chain under the write lock of the chain, so under
+/// its read lock each writer has one marker in the chain.
+fn chain_write_of(versions: &[RowVersion], writer: TxTimestampOrID) -> ChainWrite {
+    let left_a_version = versions
+        .iter()
+        .any(|version| version.begin() == Some(writer) && version.end() != Some(writer));
+    if left_a_version {
+        ChainWrite::Replace
+    } else {
+        ChainWrite::Remove
     }
 }
