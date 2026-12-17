@@ -8697,7 +8697,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         // `gc_index_incremental`). Each map has an independent cursor so a
         // single huge index can't force an unbounded pass.
         dropped += self.gc_index_incremental(lwm, ckpt_max, max_chains);
-        let row_locks_wrapped = self.gc_row_locks(lwm, max_chains);
+        let row_locks_wrapped = self.gc_row_locks_incremental(max_chains);
 
         self.dec_live_version_count_approx(dropped);
         // Reset the trigger baseline so `should_gc` measures growth from here.
@@ -8815,8 +8815,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             reader_mark_floor,
         );
         self.dec_live_version_count_approx(dropped);
-        *self.gc_row_locks_cursor.lock() = None;
-        self.gc_row_locks(lwm, usize::MAX);
+        self.gc_all_row_locks();
         let pruned_finalized = self.prune_finalized_tx_states(&referenced_tx_ids);
 
         tracing::trace!(
