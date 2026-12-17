@@ -445,6 +445,9 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
             SQLSTATE_UNDEFINED_TABLE
         }
         LimboError::UndefinedColumn(_) => SQLSTATE_UNDEFINED_COLUMN,
+        LimboError::UndefinedFunction(_) => SQLSTATE_UNDEFINED_FUNCTION,
+        LimboError::UndefinedParameter(_) => SQLSTATE_UNDEFINED_PARAMETER,
+        LimboError::UndefinedCast(_) => SQLSTATE_CANNOT_COERCE,
         LimboError::SqlError(msg) => sql_error_sqlstate(msg),
         LimboError::PlanningError(_) => SQLSTATE_SYNTAX_OR_ACCESS_VIOLATION,
         LimboError::DivisionByZero => SQLSTATE_DIVISION_BY_ZERO,
@@ -500,7 +503,9 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
         LimboError::NotSupported(_) => SQLSTATE_FEATURE_NOT_SUPPORTED,
         LimboError::PermissionDenied(_) => SQLSTATE_INSUFFICIENT_PRIVILEGE,
         LimboError::DependentObjects(_) => SQLSTATE_DEPENDENT_OBJECTS_STILL_EXIST,
-        LimboError::UndefinedObject { .. } => SQLSTATE_UNDEFINED_OBJECT,
+        LimboError::UndefinedObject { .. } | LimboError::UndefinedIndex { .. } => {
+            SQLSTATE_UNDEFINED_OBJECT
+        }
         LimboError::WrongObjectType(_) | LimboError::InvalidFunctionType { .. } => {
             SQLSTATE_WRONG_OBJECT_TYPE
         }
@@ -523,8 +528,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_INVALID_PARAMETER_VALUE
     } else if msg.starts_with("type ") && msg.ends_with(" is not an enum") {
         SQLSTATE_WRONG_OBJECT_TYPE
-    } else if msg.starts_with("no such type: ") {
-        SQLSTATE_UNDEFINED_OBJECT
     } else if msg.starts_with("cannot rename value ")
         || msg.starts_with("cannot index an expression of enum type ")
         || msg.contains(" cannot be a key: the elements of an array of an enum type")
@@ -553,10 +556,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_DUPLICATE_TABLE
     } else if msg.starts_with("role \"") && msg.ends_with("\" already exists") {
         SQLSTATE_DUPLICATE_OBJECT
-    } else if msg.contains("no such function") || msg.contains("no such window") {
-        SQLSTATE_UNDEFINED_FUNCTION
-    } else if msg.starts_with("cannot cast type ") {
-        SQLSTATE_CANNOT_COERCE
     } else if msg == turso_core::GENERATION_EXPRESSION_NOT_IMMUTABLE
         || msg == turso_core::INDEX_EXPRESSION_NOT_IMMUTABLE
         || msg == turso_core::INDEX_PREDICATE_NOT_IMMUTABLE
@@ -595,10 +594,6 @@ fn parse_error_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_WRONG_OBJECT_TYPE
     } else if msg.starts_with("cannot change ownership of identity sequence") {
         SQLSTATE_FEATURE_NOT_SUPPORTED
-    } else if msg.starts_with("function ") && msg.ends_with(" does not exist") {
-        SQLSTATE_UNDEFINED_FUNCTION
-    } else if msg.starts_with("there is no parameter $") {
-        SQLSTATE_UNDEFINED_PARAMETER
     } else if msg == "subqueries in policies are not supported"
         || (msg.contains("DISTINCT ON") && msg.ends_with(" is not supported"))
         || (msg.starts_with("the row of ") && msg.ends_with(" is not supported"))
@@ -849,7 +844,6 @@ mod tests {
     #[test]
     fn parse_errors_classify_by_message() {
         for (msg, code) in [
-            ("no such function: f", SQLSTATE_UNDEFINED_FUNCTION),
             ("table t already exists", SQLSTATE_DUPLICATE_TABLE),
             ("type t already exists", SQLSTATE_DUPLICATE_OBJECT),
             ("relation \"t\" already exists", SQLSTATE_DUPLICATE_TABLE),
@@ -898,8 +892,6 @@ mod tests {
                 "cannot change ownership of identity sequence",
                 SQLSTATE_FEATURE_NOT_SUPPORTED,
             ),
-            ("function f does not exist", SQLSTATE_UNDEFINED_FUNCTION),
-            ("there is no parameter $1", SQLSTATE_UNDEFINED_PARAMETER),
             (
                 "window functions are not allowed in policy expressions",
                 SQLSTATE_WINDOWING_ERROR,
