@@ -497,11 +497,11 @@ pub(crate) fn sqlstate(error: &LimboError) -> &'static str {
         | LimboError::InvalidBlobSize(_)
         | LimboError::DatatypeMismatch => SQLSTATE_DATATYPE_MISMATCH,
         LimboError::SequenceExhausted(_) => SQLSTATE_SEQUENCE_LIMIT_EXCEEDED,
+        LimboError::UndefinedSavepoint { .. } => SQLSTATE_INVALID_SAVEPOINT_SPECIFICATION,
         LimboError::NoActiveTransaction { .. } => SQLSTATE_NO_ACTIVE_SQL_TRANSACTION,
         LimboError::TransactionAlreadyActive => SQLSTATE_ACTIVE_SQL_TRANSACTION,
         LimboError::ReadOnly | LimboError::QueryOnly(_) => SQLSTATE_READ_ONLY_SQL_TRANSACTION,
-        LimboError::TxError(msg) => tx_error_sqlstate(msg),
-        LimboError::TxTerminated | LimboError::StatementsInProgress(_) => {
+        LimboError::TxError(_) | LimboError::TxTerminated | LimboError::StatementsInProgress(_) => {
             SQLSTATE_INVALID_TRANSACTION_STATE
         }
         LimboError::WriteWriteConflict
@@ -553,14 +553,6 @@ fn raise_sqlstate(msg: &str) -> &'static str {
         SQLSTATE_INVALID_PARAMETER_VALUE
     } else {
         SQLSTATE_RAISE_EXCEPTION
-    }
-}
-
-fn tx_error_sqlstate(msg: &str) -> &'static str {
-    if msg.contains("no such savepoint") {
-        SQLSTATE_INVALID_SAVEPOINT_SPECIFICATION
-    } else {
-        SQLSTATE_INVALID_TRANSACTION_STATE
     }
 }
 
@@ -712,24 +704,6 @@ mod tests {
                 ErrorReport::from(&e).sqlstate,
                 code,
                 "wrong SQLSTATE for {e:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn transaction_errors_classify_by_message() {
-        for (msg, code) in [
-            (
-                "no such savepoint: sp",
-                SQLSTATE_INVALID_SAVEPOINT_SPECIFICATION,
-            ),
-            ("transaction is busy", SQLSTATE_INVALID_TRANSACTION_STATE),
-        ] {
-            let e = LimboError::TxError(msg.to_string());
-            assert_eq!(
-                ErrorReport::from(&e).sqlstate,
-                code,
-                "wrong SQLSTATE for tx error {msg:?}"
             );
         }
     }
